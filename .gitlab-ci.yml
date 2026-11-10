@@ -196,6 +196,18 @@ e2e-node:
   # v1.60.0 shipped). A genuine deterministic regression still fails all attempts. Paired with
   # the per-lane timeout scaling in test/e2e/harness.mjs (scaleTimeout). when: is scoped so
   # only flake-shaped failures retry, not e.g. a config/quota error.
+  #
+  # The full nine-lane matrix (4.3-7.4 min per lane) runs where it matters: MR pipelines and
+  # main (production). A branch pushed without an MR runs e2e-browser-branch (chromium
+  # desktop) instead, so a webkit- or mobile-only regression is caught at the MR. Fleet test
+  # review 2026-11-09, item 11.
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: '$RELOCK_MIRROR == "true"'
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   retry:
     max: 2
     when:
@@ -225,6 +237,20 @@ e2e-browser-webkit:
     matrix:
       - E2E_ENGINE: [webkit]
         E2E_DEVICE: ["", "Pixel 5", "iPhone 13"]
+
+# One browser lane for a branch pipeline that is not main (no MR open: the workflow block
+# turns branch pipelines off while one is). The opposite of .e2e-browser-base's rules.
+e2e-browser-branch:
+  extends: .e2e-browser-base
+  rules:
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: '$RELOCK_MIRROR == "true"'
+      when: never
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
+  variables:
+    E2E_ENGINE: chromium
+    E2E_DEVICE: ""
 
 # Re-applies the GitHub mirror's `collaborators_only` interaction limit, which GitHub auto-expires
 # after 6 months (there is no permanent setting on a public, non-archived repo). Runs ONLY from a
