@@ -3,10 +3,12 @@
 # the current version tag exists and is pushed to the remote immediately.
 #
 # Reads stdin to detect tag-only pushes (recursive calls when the hook pushes the version
-# tag itself) and skips the build/test cycle in those cases.
+# tag itself) and skips the build/test cycle in those cases. A delete-only push (removing a
+# remote branch) skips the whole hook.
 #
 # The e2e BROWSER layer is deferred to CI (the GitLab runner runs the full 3×3 matrix —
-# chromium/firefox/webkit × desktop/mobile — with retry); only the fast NODE e2e layer
+# chromium/firefox/webkit × desktop/mobile — with retry — on MR pipelines and on main; a
+# branch pushed without an MR runs the chromium desktop lane only); only the fast NODE e2e layer
 # (mock-S3 + protocol, no browser) runs here as a local gate. Rationale: the host can only
 # run chromium anyway (WebKit needs the container), so local browser e2e was partial coverage
 # that duplicated CI while slowing every push. Trade-off: browser-only regressions — e.g.
@@ -23,6 +25,20 @@
 set -e
 
 push_input=$(cat)
+
+# A deleted ref pushes no code: when every pushed ref is a delete (local sha all zeros),
+# skip the gate and the tag step. Model: hub-live's .githooks/pre-push.
+code_refs=0
+while read -r _ local_sha _ _; do
+  case "$local_sha" in *[!0]*) code_refs=1 ;; esac
+done <<EOF
+$push_input
+EOF
+if [ -n "$push_input" ] && [ "$code_refs" = 0 ]; then
+  echo "pre-push: every pushed ref is a delete; a deleted ref pushes no code, skipping the gate."
+  exit 0
+fi
+
 branch_refs=$(printf '%s\n' "$push_input" | grep -c 'refs/heads/' 2>/dev/null || true)
 
 if [ "$branch_refs" -gt 0 ]; then

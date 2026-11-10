@@ -9,9 +9,11 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1708,6 +1710,57 @@ describe('pre-push hook: formatting blocks the push (BUG-080)', () => {
       hook.indexOf('npm run format:check') < hook.indexOf('git tag'),
       'format:check must run before the tag is created',
     );
+  });
+});
+
+// A delete-only push (removing a remote branch) pushes no code, but the hook counted the
+// `refs/heads/` in the delete line's remote ref and ran the whole gate. It must skip instead;
+// a push with any non-delete ref still runs the gate. Runs the real hook with a stub `npm` that
+// records its calls and fails, so nothing real runs and reaching the gate is observable.
+describe('pre-push hook: a delete-only push skips the gate', () => {
+  const ZERO = '0'.repeat(40);
+  const SHA = 'a'.repeat(40);
+  const runHook = (input) => {
+    const dir = mkdtempSync(join(tmpdir(), 'bucketer-hook-'));
+    const log = join(dir, 'npm-calls');
+    writeFileSync(join(dir, 'npm'), `#!/bin/sh\necho "$@" >> "${log}"\nexit 97\n`);
+    chmodSync(join(dir, 'npm'), 0o755);
+    try {
+      const r = spawnSync('sh', [resolve(ROOT, '.githooks/pre-push')], {
+        cwd: ROOT,
+        input,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      });
+      return { status: r.status, stdout: r.stdout, npmCalls: existsSync(log) ? readFileSync(log, 'utf8') : '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test('deleting one branch exits 0 before any check', () => {
+    const r = runHook(`(delete) ${ZERO} refs/heads/scratch ${SHA}\n`);
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.stdout, /a deleted ref pushes no code/);
+    assert.equal(r.npmCalls, '', 'no gate step may run on a delete-only push');
+  });
+
+  test('deleting several branches exits 0 before any check', () => {
+    const r = runHook(`(delete) ${ZERO} refs/heads/a ${SHA}\n(delete) ${ZERO} refs/heads/b ${SHA}\n`);
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(r.npmCalls, '');
+  });
+
+  test('a normal branch push still runs the gate', () => {
+    const r = runHook(`refs/heads/x ${SHA} refs/heads/x ${ZERO}\n`);
+    assert.notEqual(r.status, 0, 'the stub npm fails, so the gate must abort the push');
+    assert.match(r.npmCalls, /run format:check/);
+  });
+
+  test('a delete mixed with a branch push still runs the gate', () => {
+    const r = runHook(`(delete) ${ZERO} refs/heads/a ${SHA}\nrefs/heads/x ${SHA} refs/heads/x ${ZERO}\n`);
+    assert.notEqual(r.status, 0);
+    assert.match(r.npmCalls, /run format:check/);
   });
 });
 

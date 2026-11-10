@@ -162,7 +162,16 @@ describe('each commit is tested once (CI)', () => {
 
   test('release tags skip every job the release does not need', async () => {
     const ci = await ciText();
-    for (const job of ['deadcode:', 'lint:', 'format:', 'audit:', 'complexity:', '.e2e-base:']) {
+    for (const job of [
+      'deadcode:',
+      'lint:',
+      'format:',
+      'audit:',
+      'complexity:',
+      '.e2e-base:',
+      '.e2e-browser-base:',
+      'e2e-browser-branch:',
+    ]) {
       assert.match(
         section(ci, job),
         /rules:\s*\n\s*- if: \$CI_COMMIT_TAG\s*\n\s*when: never/,
@@ -172,6 +181,49 @@ describe('each commit is tested once (CI)', () => {
     for (const job of ['test:', 'reproducibility:']) {
       assert.ok(!section(ci, job).includes('CI_COMMIT_TAG'), `${job} must still run on release tags`);
     }
+  });
+});
+
+// The nine-lane browser matrix runs on MR pipelines and main (production); a branch pushed
+// without an MR runs one chromium desktop lane (fleet test review 2026-11-09, item 11). Which
+// jobs GitLab creates is runtime behaviour the local harness cannot represent, so this config
+// guard is its durable substitute (harness-fidelity rule).
+describe('browser matrix on MRs and main, one lane on other branches (CI)', () => {
+  const ciText = async () => {
+    const { readFileSync } = await import('node:fs');
+    return readFileSync(new URL('../.gitlab-ci.yml', import.meta.url), 'utf8');
+  };
+
+  test('.e2e-browser-base runs only on MR pipelines and the default branch', async () => {
+    const block = section(await ciText(), '.e2e-browser-base:');
+    assert.match(block, /- if: \$CI_PIPELINE_SOURCE == "merge_request_event"\s*\n/);
+    assert.match(block, /- if: \$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH\s*\n/);
+    assert.ok(!/when: on_success/.test(block), '.e2e-browser-base must not fall through to every pipeline');
+  });
+
+  test('e2e-browser-branch is chromium desktop on non-default branches only', async () => {
+    const block = section(await ciText(), 'e2e-browser-branch:');
+    assert.ok(block, '.gitlab-ci.yml must define e2e-browser-branch');
+    assert.match(block, /extends: \.e2e-browser-base/);
+    assert.match(block, /- if: \$CI_COMMIT_BRANCH && \$CI_COMMIT_BRANCH != \$CI_DEFAULT_BRANCH\s*\n/);
+    assert.match(block, /E2E_ENGINE: chromium/);
+    assert.match(block, /E2E_DEVICE: ""/);
+    assert.ok(!/parallel:/.test(block), 'e2e-browser-branch is one lane, not a matrix');
+  });
+
+  test('both matrix jobs extend .e2e-browser-base and keep its rules', async () => {
+    const ci = await ciText();
+    for (const job of ['e2e-browser:', 'e2e-browser-webkit:']) {
+      const block = section(ci, job);
+      assert.match(block, /extends: \.e2e-browser-base/, `${job} must extend .e2e-browser-base`);
+      assert.ok(!/rules:/.test(block), `${job} must not override the matrix rules`);
+    }
+  });
+
+  test('e2e-node keeps running on every non-tag pipeline', async () => {
+    const block = section(await ciText(), 'e2e-node:');
+    assert.match(block, /extends: \.e2e-base/);
+    assert.ok(!/rules:/.test(block), 'e2e-node must keep .e2e-base rules');
   });
 });
 
