@@ -10,6 +10,7 @@ import { h } from 'preact';
 import { mount, fire } from '../helpers/render.js';
 import { StorageModal } from '../../src/components/StorageModal.jsx';
 import { findOrCreateCredential, saveConnectionRecord, loadConnectionRecords } from '../../src/lib/connections.js';
+import { formatBytes } from '../../src/lib/format.js';
 
 function defaultProps(overrides = {}) {
   return { onClose: () => {}, isConnected: false, ...overrides };
@@ -226,6 +227,156 @@ describe('connection model in the storage inspector', () => {
       cleanup();
       localStorage.removeItem('s3b_connections');
       localStorage.removeItem('s3b_credentials');
+    }
+  });
+});
+
+// #83: the storage view. Finished ZIP downloads kept a full staged copy in the browser's
+// file store forever (348.5 GiB in six files on the operator's Firefox). The view shows
+// what each kind of stored data takes and deletes ZIP copies without touching connections.
+function fakeRoot(entries) {
+  const files = new Map(entries.map(([name, size, lastModified]) => [name, { size, lastModified }]));
+  return {
+    files,
+    *keys() {
+      yield* files.keys();
+    },
+    async getFileHandle(name) {
+      if (!files.has(name)) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+      return { getFile: async () => files.get(name) };
+    },
+    async removeEntry(name) {
+      if (!files.has(name)) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+      files.delete(name);
+    },
+  };
+}
+
+function storageDeps(root, jobs = {}, extra = {}) {
+  const deleted = [];
+  return {
+    deleted,
+    deps: {
+      getOpfsRoot: async () => root,
+      estimate: async () => ({ usage: 374_229_068_350, quota: 500_000_000_000 }),
+      loadJob: async (id) => jobs[id] ?? null,
+      deleteJob: async (id) => {
+        deleted.push(id);
+      },
+      activeZipJobIds: () => new Set(),
+      ...extra,
+    },
+  };
+}
+
+async function settle(text) {
+  for (let i = 0; i < 50 && (text().includes('Loading') || text().includes('Reading browser storage')); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+const GIB = 1024 ** 3;
+
+describe('StorageModal — browser storage use (#83)', () => {
+  test('shows the browser total and each ZIP copy with its download, size and state', async () => {
+    const root = fakeRoot([
+      ['bucketer-zip-j1.zip', 257 * GIB, Date.now()],
+      ['bucketer-zip-j2.zip', 2 * GIB, Date.now()],
+      ['bucketer-tmp-p0', 1024, Date.now()],
+    ]);
+    const { deps } = storageDeps(root, {
+      j1: { id: 'j1', label: 'photos/', bucket: 'b1', status: 'done', exportedAt: 1 },
+    });
+    const { text, queryAll, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      const t = text();
+      assert.ok(t.includes('Browser storage use'), 'section is present');
+      assert.ok(t.includes(formatBytes(374_229_068_350)), 'browser-reported total is shown');
+      assert.ok(t.includes(formatBytes(259 * GIB)), 'ZIP copies total is shown');
+      const rows = queryAll('[data-testid="zip-copy-row"]');
+      assert.equal(rows.length, 2, 'one row per ZIP copy; half-written pieces are not listed as copies');
+      assert.ok(rows[0].textContent.includes('photos/'), 'a copy with a job names its download');
+      assert.ok(rows[0].textContent.includes('Saved to Downloads'), 'an exported copy says so');
+      assert.ok(rows[1].textContent.includes('No download record'), 'a copy without a job says so');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Delete on one copy removes that file only, and drops a finished job with it', async () => {
+    const root = fakeRoot([
+      ['bucketer-zip-j1.zip', 20, Date.now()],
+      ['bucketer-zip-j2.zip', 10, Date.now()],
+    ]);
+    const { deps, deleted } = storageDeps(root, {
+      j1: { id: 'j1', label: 'a/', status: 'done', exportedAt: 1 },
+      j2: { id: 'j2', label: 'b/', status: 'paused' },
+    });
+    const { text, queryAll, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      fire(queryAll('[data-testid="zip-copy-delete"]')[0], 'click');
+      await settle(text);
+      for (let i = 0; i < 20 && deleted.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual([...root.files.keys()], ['bucketer-zip-j2.zip']);
+      assert.deepEqual(deleted, ['j1'], 'a finished job has nothing left without its copy, so its record goes too');
+      for (let i = 0; i < 20 && queryAll('[data-testid="zip-copy-row"]').length !== 1; i++) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      assert.equal(queryAll('[data-testid="zip-copy-row"]').length, 1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Delete all ZIP copies asks first, then removes every copy but keeps connections and half-written pieces', async () => {
+    localStorage.setItem('s3b_connections', '[{"id":"keep-me"}]');
+    const root = fakeRoot([
+      ['bucketer-zip-j1.zip', 10, Date.now()],
+      ['bucketer-zip-j2.zip', 20, Date.now()],
+      ['bucketer-tmp-p0', 5, Date.now()],
+    ]);
+    const { deps } = storageDeps(root, { j2: { id: 'j2', status: 'paused' } });
+    const { text, queryAll, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      fire(query('[data-testid="zip-delete-all"]'), 'click');
+      assert.equal(root.files.size, 3, 'nothing is deleted before the confirm');
+      assert.ok(text().includes('Keeps your saved connections'), 'the confirm says what is kept');
+      fire(query('[data-testid="zip-delete-all-confirm"]'), 'click');
+      for (let i = 0; i < 50 && root.files.size !== 1; i++) await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual([...root.files.keys()], ['bucketer-tmp-p0']);
+      assert.equal(localStorage.getItem('s3b_connections'), '[{"id":"keep-me"}]');
+      await settle(text);
+      assert.equal(queryAll('[data-testid="zip-copy-row"]').length, 0);
+    } finally {
+      cleanup();
+      localStorage.removeItem('s3b_connections');
+    }
+  });
+
+  test('a ZIP being written in this tab cannot be deleted, and Delete all skips it', async () => {
+    const root = fakeRoot([
+      ['bucketer-zip-live.zip', 20, Date.now()],
+      ['bucketer-zip-old.zip', 10, Date.now()],
+    ]);
+    const { deps } = storageDeps(
+      root,
+      { live: { id: 'live', status: 'running' } },
+      { activeZipJobIds: () => new Set(['live']) },
+    );
+    const { text, queryAll, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      const btns = queryAll('[data-testid="zip-copy-delete"]');
+      assert.equal(btns[0].disabled, true, 'the live copy has no usable Delete');
+      fire(query('[data-testid="zip-delete-all"]'), 'click');
+      fire(query('[data-testid="zip-delete-all-confirm"]'), 'click');
+      for (let i = 0; i < 50 && root.files.has('bucketer-zip-old.zip'); i++) await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual([...root.files.keys()], ['bucketer-zip-live.zip']);
+    } finally {
+      cleanup();
     }
   });
 });

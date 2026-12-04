@@ -66,3 +66,34 @@ export async function deleteScanResult(endpoint, bucket) {
     return false;
   }
 }
+
+// How many scans are saved, for the storage view (#83). 0 when unavailable.
+export async function countScanResults() {
+  if (!available()) return 0;
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const req = db.transaction(DEDUP_STORE, 'readonly').objectStore(DEDUP_STORE).count();
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(0);
+    });
+  } catch {
+    return 0;
+  }
+}
+
+// Discard every saved scan (#83). A scan is a cache: the next report re-scans. Best-effort.
+export async function clearAllScanResults() {
+  if (!available()) return false;
+  try {
+    const db = await openDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(DEDUP_STORE, 'readwrite');
+      tx.objectStore(DEDUP_STORE).clear();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}

@@ -4,6 +4,8 @@ Bucketer — a browser-based frontend for uploading, downloading, and managing o
 
 Built with Preact + esbuild. The build pipeline produces a single self-contained `dist/index.html` with all JS and CSS inlined. See README.md for full build and deployment docs. It ships static output (the static host static-1 serves the committed bundle; see `hidayahtech/static-site-deploys.md`), so it does not include the fleet `ci-templates` image job.
 
+UI repertoire (`hidayahtech/web-ui-repertoire.md`): light/dark yes (header button, System → Light → Dark, `s3b_theme`) · text size no (call not yet made; app-wide, Basil's call) · search: list filter on loaded items, no fuzzy matcher or marks; the Storage & Privacy "Browser storage use" view skips it (a short list; the browser's Find covers it). Recorded 2026-12-04, #83.
+
 ## Workflow
 
 Commit/push confirmation, tests-before-push and `--no-verify`: the global rules. Repo specifics:

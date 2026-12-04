@@ -39,6 +39,10 @@ import {
 } from '../lib/indexeddb.js';
 import { formatBytes } from '../lib/format.js';
 import { wipeAppOpfsFiles } from '../lib/zip-prefetch.js';
+import { loadJob, deleteJob, loadAllJobs } from '../lib/download-records.js';
+import { loadAllMoveJobs } from '../lib/move-jobs.js';
+import { countScanResults, clearAllScanResults } from '../lib/dedup-scan-store.js';
+import { StorageUse } from './StorageUse.jsx';
 import { Modal } from './Modal.jsx';
 import { ConfirmDialog } from './ConfirmDialog.jsx';
 import { Icon } from './Icon.jsx';
@@ -90,7 +94,23 @@ function Actions({ children }) {
   return <div class="sv-actions">{children}</div>;
 }
 
-export function StorageModal({ onClose, isConnected }) {
+// The real I/O behind the "Browser storage use" section (#83); tests pass their own.
+function defaultStorageDeps(activeZipJobIds) {
+  return {
+    getOpfsRoot: async () => (navigator.storage?.getDirectory ? navigator.storage.getDirectory() : null),
+    estimate: async () => (navigator.storage?.estimate ? navigator.storage.estimate() : null),
+    loadJob,
+    deleteJob,
+    activeZipJobIds,
+    countDownloadJobs: async () => (await loadAllJobs()).length,
+    countMoveJobs: async () => (await loadAllMoveJobs()).length,
+    countScans: countScanResults,
+    clearScans: clearAllScanResults,
+  };
+}
+
+export function StorageModal({ onClose, isConnected, activeZipJobIds = () => new Set(), storageDeps }) {
+  const [deps] = useState(() => ({ ...defaultStorageDeps(activeZipJobIds), ...storageDeps }));
   const [data, setData] = useState(null);
   const [confirmAction, setConfirm] = useState(null);
   const [cleared, setCleared] = useState(null);
@@ -189,6 +209,14 @@ export function StorageModal({ onClose, isConnected }) {
         <div class="sv-loading">Loading…</div>
       ) : (
         <div class="storage-modal-body">
+          {/* ── Browser storage use (#83) ──────────────────────── */}
+          <details class="sv-section" open>
+            <SectionHead title="Browser storage use" />
+            <div class="sv-section-body">
+              <StorageUse deps={deps} logCount={data.log.length} resumeCount={data.resume.length} />
+            </div>
+          </details>
+
           {/* ── Connection ────────────────────────────────────── */}
           <details class="sv-section" open>
             <SectionHead title="Connection" />

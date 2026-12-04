@@ -123,7 +123,7 @@ import { issueBrowserDownload } from '../lib/download-issue.js';
 import { probeUrl, blockedMessage } from '../lib/download-preflight.js';
 import { runZipJob, discardZipStaging, zipFileName, openZipStaging, zipGate } from '../lib/zip-job.js';
 import { exportZip } from '../lib/zip-export.js';
-import { CONCURRENCY, sweepOrphanTemps } from '../lib/zip-prefetch.js';
+import { CONCURRENCY, sweepOrphanTemps, sweepFinishedStaging } from '../lib/zip-prefetch.js';
 import { detectCapabilities, readStorageQuota } from '../lib/browser-capability.js';
 import { makeAssemblerWorker } from '../lib/assembler-worker-url.js';
 import { presignDownloadParams } from '../lib/presign-params.js';
@@ -635,7 +635,12 @@ export function App() {
     if (navigator.storage?.getDirectory) {
       navigator.storage
         .getDirectory()
-        .then((root) => sweepOrphanTemps(root))
+        .then(async (root) => {
+          await sweepOrphanTemps(root);
+          // #83: a finished ZIP's staged copy is removed a day after its export, or once its
+          // job record is gone; before this, every exported ZIP stayed in OPFS forever.
+          await sweepFinishedStaging(root, { loadJob });
+        })
         .catch(() => {});
     }
     repairStorageInvariants();
@@ -1659,7 +1664,13 @@ export function App() {
       <ToastHost />
       {changelogOpen && <ChangelogModal onClose={() => setChangelogOpen(false)} />}
       {aboutOpen && <AboutModal onClose={() => setAboutOpen(false)} />}
-      {storageOpen && <StorageModal onClose={() => setStorageOpen(false)} isConnected={session === 'connected'} />}
+      {storageOpen && (
+        <StorageModal
+          onClose={() => setStorageOpen(false)}
+          isConnected={session === 'connected'}
+          activeZipJobIds={() => activeDownloadJobs.current}
+        />
+      )}
       {downloadOpen && session === 'connected' && (
         <DownloadJobPanel
           bucket={credentials.bucket}

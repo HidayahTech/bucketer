@@ -9,7 +9,13 @@ global.indexedDB = indexedDB;
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { saveScanResult, loadScanResult, deleteScanResult } from '../src/lib/dedup-scan-store.js';
+import {
+  saveScanResult,
+  loadScanResult,
+  deleteScanResult,
+  countScanResults,
+  clearAllScanResults,
+} from '../src/lib/dedup-scan-store.js';
 
 function record(bucket, extra = {}) {
   return {
@@ -81,5 +87,19 @@ describe('dedup-scan-store', () => {
     } finally {
       global.indexedDB = saved;
     }
+  });
+});
+
+// #83: the storage view counts saved scans and can clear them all (a scan is only a cache:
+// clearing it means the next report re-scans).
+describe('dedup-scan-store: count and clear for the storage view (#83)', () => {
+  test('counts saved scans, and clearAllScanResults removes every one', async () => {
+    await clearAllScanResults();
+    await saveScanResult(record('c1'));
+    await saveScanResult(record('c2'));
+    assert.equal(await countScanResults(), 2);
+    assert.equal(await clearAllScanResults(), true);
+    assert.equal(await countScanResults(), 0);
+    assert.equal(await loadScanResult('https://s3.example.com', 'c1'), null);
   });
 });
