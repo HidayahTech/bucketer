@@ -13,7 +13,7 @@
 // without OPFS or IndexedDB; StorageModal supplies the real ones.
 import { useState, useEffect } from 'preact/hooks';
 import { formatBytes } from '../lib/format.js';
-import { listAppOpfsFiles, deleteAppOpfsFile } from '../lib/zip-prefetch.js';
+import { listAppOpfsFiles, deleteAppOpfsFile, STAGING_KEEP_AFTER_EXPORT_MS } from '../lib/zip-prefetch.js';
 import { JOB_STATUS } from '../lib/download-records.js';
 
 // Rough byte size of this origin's localStorage (UTF-16: two bytes a character).
@@ -67,11 +67,16 @@ async function loadUse(deps) {
   };
 }
 
+// The export gives no signal for when the browser has finished saving, and deleting the
+// copy mid-save cancels the save in Chromium (QA pass 1, #83). So a copy saved within the
+// startup sweep's keep window is never deleted without a warning, and Delete all leaves it.
+const recentlySaved = (z) => z.job?.exportedAt != null && Date.now() - z.job.exportedAt < STAGING_KEEP_AFTER_EXPORT_MS;
+
 function zipState(z, active) {
   if (active) return 'Being written now';
   if (!z.jobKnown) return 'Download record could not be read';
   if (!z.job) return 'No download record (left over)';
-  if (z.job.exportedAt) return 'Saved to Downloads';
+  if (z.job.exportedAt) return 'Sent to Downloads';
   if (z.job.status === JOB_STATUS.DONE) return 'Finished, not saved yet';
   return 'Unfinished';
 }
@@ -80,6 +85,8 @@ export function StorageUse({ deps, logCount, resumeCount }) {
   const [use, setUse] = useState(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [confirmOne, setConfirmOne] = useState(null); // name of a recently saved copy awaiting its confirm
+  const [failed, setFailed] = useState([]); // names the browser refused to delete
 
   async function refresh() {
     setUse(await loadUse(deps));
@@ -91,25 +98,35 @@ export function StorageUse({ deps, logCount, resumeCount }) {
   // A finished job has nothing left once its copy is gone (no resume, and "Save the ZIP
   // again" would save an empty file), so its record goes with it, as Discard does. An
   // unfinished job keeps its record: both ZIP engines rebuild a missing staging file.
+  // Returns false when the browser refused (the file is open, for example by another tab).
   async function removeCopy(z) {
-    if (!(await deleteAppOpfsFile(use.root, z.name))) return;
+    if (!(await deleteAppOpfsFile(use.root, z.name))) return false;
     if (z.job?.status === JOB_STATUS.DONE) await safe(() => deps.deleteJob(z.jobId), null);
+    return true;
   }
 
-  async function deleteOne(z) {
+  async function removeAndReport(list) {
     setBusy(true);
-    await removeCopy(z);
+    const refused = [];
+    for (const z of list) if (!(await removeCopy(z))) refused.push(z.name);
+    setFailed(refused);
     await refresh();
     setBusy(false);
   }
 
-  async function deleteAll() {
+  function deleteOne(z, confirmed = false) {
+    if (recentlySaved(z) && !confirmed) {
+      setConfirmOne(z.name);
+      return;
+    }
+    setConfirmOne(null);
+    removeAndReport([z]);
+  }
+
+  function deleteAll() {
     setConfirmAll(false);
-    setBusy(true);
     const active = deps.activeZipJobIds();
-    for (const z of use.zips) if (!active.has(z.jobId)) await removeCopy(z);
-    await refresh();
-    setBusy(false);
+    removeAndReport(use.zips.filter((z) => !active.has(z.jobId) && !recentlySaved(z)));
   }
 
   async function clearScans() {
@@ -121,7 +138,8 @@ export function StorageUse({ deps, logCount, resumeCount }) {
 
   const active = deps.activeZipJobIds();
   const zipBytes = use.zips.reduce((s, z) => s + z.size, 0);
-  const deletable = use.zips.filter((z) => !active.has(z.jobId));
+  const deletable = use.zips.filter((z) => !active.has(z.jobId) && !recentlySaved(z));
+  const recentCount = use.zips.filter((z) => !active.has(z.jobId) && recentlySaved(z)).length;
   const est = use.estimate;
 
   return (
@@ -213,33 +231,66 @@ export function StorageUse({ deps, logCount, resumeCount }) {
               return (
                 <tr key={z.name} data-testid="zip-copy-row">
                   <td class="sv-key">
-                    {z.job?.label || z.job?.prefix || z.job?.bucket || z.name}
+                    {z.job?.zipName || z.job?.label || z.job?.prefix || z.job?.bucket || z.name}
+                    {z.job?.zipName && (z.job.label || z.job.prefix) && (
+                      <>
+                        <br />
+                        <span class="sv-muted">{z.job.label || z.job.prefix}</span>
+                      </>
+                    )}
                     <br />
                     <span class="sv-key-name">{z.name}</span>
                   </td>
-                  <td class="sv-val">
+                  <td class="sv-val sv-zip-state">
                     {zipState(z, isActive)}
                     <br />
                     <span class="sv-muted">{new Date(z.lastModified).toLocaleString()}</span>
                   </td>
                   <td class="sv-num">{formatBytes(z.size)}</td>
                   <td>
-                    <button
-                      type="button"
-                      class="btn btn-ghost btn-sm"
-                      data-testid="zip-copy-delete"
-                      disabled={busy || isActive}
-                      title={isActive ? 'Cancel this download first' : undefined}
-                      onClick={() => deleteOne(z)}
-                    >
-                      Delete
-                    </button>
+                    {confirmOne === z.name ? (
+                      <>
+                        <span class="sv-confirm-warn">
+                          Saved less than a day ago: your browser may still be saving this ZIP, and deleting it now
+                          stops the save. Check your Downloads folder first.
+                        </span>
+                        <button type="button" class="btn btn-ghost btn-sm" onClick={() => setConfirmOne(null)}>
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-danger btn-sm"
+                          data-testid="zip-copy-delete-confirm"
+                          onClick={() => deleteOne(z, true)}
+                        >
+                          Delete anyway
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        data-testid="zip-copy-delete"
+                        disabled={busy || isActive}
+                        title={isActive ? 'Cancel this download first' : undefined}
+                        onClick={() => deleteOne(z)}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+      )}
+      {failed.length > 0 && (
+        <p class="sv-confirm-warn" role="alert">
+          {failed.length === 1 ? '1 ZIP copy' : `${failed.length} ZIP copies`} could not be deleted: the browser says{' '}
+          {failed.length === 1 ? 'it is' : 'they are'} in use, perhaps by a download running in another tab. Try again
+          once that download has finished or been cancelled.
+        </p>
       )}
       <div class="sv-actions">
         {confirmAll ? (
@@ -249,6 +300,8 @@ export function StorageUse({ deps, logCount, resumeCount }) {
               {formatBytes(deletable.reduce((s, z) => s + z.size, 0))}). Keeps your saved connections, settings and
               upload records, and anything already in your Downloads folder. Finished downloads leave the Confirmed
               complete list; an unfinished ZIP download starts again from the beginning.
+              {recentCount > 0 &&
+                ` ${recentCount} ${recentCount === 1 ? 'copy' : 'copies'} saved in the last day ${recentCount === 1 ? 'is' : 'are'} left, in case your browser is still saving ${recentCount === 1 ? 'it' : 'them'}; ${recentCount === 1 ? 'it goes' : 'they go'} by ${recentCount === 1 ? 'itself' : 'themselves'} a day after saving, or delete ${recentCount === 1 ? 'it' : 'them'} one by one.`}
             </span>
             <button type="button" class="btn btn-ghost btn-sm" onClick={() => setConfirmAll(false)}>
               Cancel

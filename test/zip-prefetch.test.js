@@ -405,3 +405,21 @@ describe('sweepFinishedStaging (#83)', () => {
     await assert.doesNotReject(sweepFinishedStaging(root, { loadJob: async () => null }));
   });
 });
+
+// QA pass 1 (#83): the boundary was unpinned (a 2-minute keep, or > for >=, passed the tests).
+describe('sweepFinishedStaging boundary (#83)', () => {
+  test('the keep is one day, and a copy exported exactly that long ago goes while one a millisecond younger stays', async () => {
+    assert.equal(STAGING_KEEP_AFTER_EXPORT_MS, 24 * 60 * 60 * 1000);
+    const NOW = 3_000_000_000_000;
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-edge.zip', new Uint8Array(1));
+    root.files.set('bucketer-zip-young.zip', new Uint8Array(1));
+    const jobs = {
+      edge: { id: 'edge', status: 'done', exportedAt: NOW - 24 * 60 * 60 * 1000 },
+      young: { id: 'young', status: 'done', exportedAt: NOW - 24 * 60 * 60 * 1000 + 1 },
+    };
+    const removed = await sweepFinishedStaging(root, { loadJob: async (id) => jobs[id], now: () => NOW });
+    assert.deepEqual(removed, ['bucketer-zip-edge.zip']);
+    assert.deepEqual([...root.files.keys()], ['bucketer-zip-young.zip']);
+  });
+});

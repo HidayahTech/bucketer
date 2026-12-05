@@ -59,6 +59,28 @@ said when an exported copy goes. BUG-074 named the gap and left it open. No test
 at how much OPFS held after a finished job. Every spec checked the ZIP's contents, never what was
 left behind.
 
+**QA pass 1 (independent, MR !28 at 60e501e1), fixed before merge in v1.70.1.**
+- MEDIUM: in Chromium, Delete on a copy the browser was still saving cancelled the save. Now a copy sent to
+  Downloads less than `STAGING_KEEP_AFTER_EXPORT_MS` ago is deleted only after a warning that the save may still be
+  running, and Delete all leaves it. The row's state reads "Sent to Downloads", because Bucketer knows only that it
+  handed the file over.
+- Smalls: a delete the browser refused (a file another tab has open) said nothing; it now shows a message. The state
+  column broke mid-word; it now breaks only between words. A row named the folder; it now names the ZIP, with the
+  folder under it. The 24 h boundary was unpinned; it is now pinned at exactly the keep and one millisecond under.
+- Tests: 4 new component tests that fail at 60e501e1 and pass with the fix, plus a boundary unit test. New e2e arm
+  "a copy sent to Downloads a minute ago is not deleted on one click; the confirm deletes it". Matched pair on the
+  testbox, same image, desktop:
+  - PRE (60e501e1 + the spec, runs 20261204-172213 and, with the rewritten spec below, 20261204-173313): chromium
+    and firefox fail that arm (no warning; Delete acted at once). WebKit skips it.
+  - POST (run 20261204-172250, with `download-zip` and `storage-wipe`): chromium 8/0/1, firefox 8/0/1, webkit 2/0/7.
+  - The spec's own race: MR pipeline 420 failed every Firefox lane on arm 1. The app's start-up sweep removed the
+    freshly seeded orphan before the test's precondition read it. The app did what it should. The view arms now
+    give their copies job records the sweep always keeps, and arm 1 has no precondition read. POST, rewritten spec:
+    all 9 engine × device lanes (run 20261204-173420) pass, and Firefox × 3 devices pass again (run
+    20261204-173515).
+  - The cancelled save itself was shown by the QA pass's own probe in Chromium. The arm checks the guard, not the
+    browser's save.
+
 ## BUG-084 — The in-app "What's new" showed only titles for every release since v1.45.0
 
 **Date:** 2026-10-17 · present v1.45.0 through v1.68.2 · fixed in v1.69.0

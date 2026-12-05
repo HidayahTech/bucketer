@@ -297,7 +297,7 @@ describe('StorageModal — browser storage use (#83)', () => {
       const rows = queryAll('[data-testid="zip-copy-row"]');
       assert.equal(rows.length, 2, 'one row per ZIP copy; half-written pieces are not listed as copies');
       assert.ok(rows[0].textContent.includes('photos/'), 'a copy with a job names its download');
-      assert.ok(rows[0].textContent.includes('Saved to Downloads'), 'an exported copy says so');
+      assert.ok(rows[0].textContent.includes('Sent to Downloads'), 'an exported copy says so');
       assert.ok(rows[1].textContent.includes('No download record'), 'a copy without a job says so');
     } finally {
       cleanup();
@@ -375,6 +375,88 @@ describe('StorageModal — browser storage use (#83)', () => {
       fire(query('[data-testid="zip-delete-all-confirm"]'), 'click');
       for (let i = 0; i < 50 && root.files.has('bucketer-zip-old.zip'); i++) await new Promise((r) => setTimeout(r, 0));
       assert.deepEqual([...root.files.keys()], ['bucketer-zip-live.zip']);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+// #83 QA pass 1 (BUCKET-19). MEDIUM: in Chromium, deleting a copy the browser is still
+// saving cancels the save; the export gives no "finished" signal, so a copy saved less than
+// a day ago (STAGING_KEEP_AFTER_EXPORT_MS) is never deleted without a warning, and Delete
+// all leaves it. Smalls: a refused delete said nothing; the row named the folder, not the ZIP.
+describe('StorageModal — browser storage use, QA pass 1 fixes (#83)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  test('a copy saved less than a day ago is not deleted without a warning that the save may still be running', async () => {
+    const root = fakeRoot([['bucketer-zip-j1.zip', 10, Date.now()]]);
+    const { deps } = storageDeps(root, { j1: { id: 'j1', status: 'done', exportedAt: Date.now() - 60_000 } });
+    const { text, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      fire(query('[data-testid="zip-copy-delete"]'), 'click');
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+      assert.equal(root.files.has('bucketer-zip-j1.zip'), true, 'nothing is deleted on the first click');
+      assert.ok(text().includes('may still be saving'), 'the warning names the risk');
+      fire(query('[data-testid="zip-copy-delete-confirm"]'), 'click');
+      for (let i = 0; i < 20 && root.files.has('bucketer-zip-j1.zip'); i++) await new Promise((r) => setTimeout(r, 0));
+      assert.equal(root.files.has('bucketer-zip-j1.zip'), false, 'deleted once confirmed');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('Delete all ZIP copies leaves copies saved in the last day, and says so', async () => {
+    const root = fakeRoot([
+      ['bucketer-zip-recent.zip', 20, Date.now()],
+      ['bucketer-zip-old.zip', 10, Date.now()],
+    ]);
+    const { deps } = storageDeps(root, {
+      recent: { id: 'recent', status: 'done', exportedAt: Date.now() - 60_000 },
+      old: { id: 'old', status: 'done', exportedAt: Date.now() - 2 * DAY },
+    });
+    const { text, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      fire(query('[data-testid="zip-delete-all"]'), 'click');
+      assert.ok(text().includes('saved in the last day'), 'the confirm says recent copies are left');
+      fire(query('[data-testid="zip-delete-all-confirm"]'), 'click');
+      for (let i = 0; i < 50 && root.files.has('bucketer-zip-old.zip'); i++) await new Promise((r) => setTimeout(r, 0));
+      assert.deepEqual([...root.files.keys()], ['bucketer-zip-recent.zip']);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('a delete the browser refuses (in use, for example in another tab) says so', async () => {
+    const root = fakeRoot([['bucketer-zip-busy.zip', 10, Date.now()]]);
+    root.removeEntry = async () => {
+      throw Object.assign(new Error('locked'), { name: 'NoModificationAllowedError' });
+    };
+    const { deps } = storageDeps(root, { busy: { id: 'busy', status: 'paused' } });
+    const { text, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      fire(query('[data-testid="zip-copy-delete"]'), 'click');
+      for (let i = 0; i < 50 && !text().includes('could not be deleted'); i++)
+        await new Promise((r) => setTimeout(r, 0));
+      assert.ok(text().includes('could not be deleted'), 'the refusal is reported');
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('a row names the saved ZIP file, with its folder underneath', async () => {
+    const root = fakeRoot([['bucketer-zip-j1.zip', 10, Date.now()]]);
+    const { deps } = storageDeps(root, {
+      j1: { id: 'j1', status: 'paused', zipName: 'b1-photos.zip', prefix: 'photos/' },
+    });
+    const { text, query, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      const row = query('[data-testid="zip-copy-row"]').textContent;
+      assert.ok(row.includes('b1-photos.zip'), 'the ZIP name is shown');
+      assert.ok(row.includes('photos/'), 'the folder is still shown');
     } finally {
       cleanup();
     }
