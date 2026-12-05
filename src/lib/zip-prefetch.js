@@ -437,3 +437,87 @@ export async function wipeAppOpfsFiles(root) {
     }
   }
 }
+
+// ── #83: the storage view's list/delete, and the finished-staging sweep ─────────────────
+// A finished ZIP download used to keep its staged copy forever: export hands the browser a
+// blob URL of the staging file (the browser saves a COPY to Downloads) and nothing removed
+// the original afterwards. On the operator's Firefox six such copies held 348.5 GiB.
+
+const ZIP_STAGING = /^bucketer-zip-(.+)\.zip$/;
+const isAppOpfsName = (name) => name.startsWith('bucketer-zip-') || name.startsWith('bucketer-tmp-');
+
+// How long an exported ZIP's staging is kept. It cannot be removed at export time: an
+// <a download> of a blob URL gives no signal for when the browser has finished reading the
+// file, and removing it mid-read would break the save. A later app load past this age is
+// safely after any save. After export the copy has no use in the app ("Save the ZIP again"
+// is offered only while exportedAt is unset).
+export const STAGING_KEEP_AFTER_EXPORT_MS = 24 * 60 * 60 * 1000;
+
+// Every OPFS file this app owns, for the storage view: [{name, kind 'zip'|'tmp', size,
+// lastModified, jobId}] (jobId only for staging). Best-effort: an entry that cannot be read
+// is left out; a root that cannot be enumerated gives [].
+export async function listAppOpfsFiles(root) {
+  const out = [];
+  try {
+    for await (const name of root.keys()) {
+      if (!isAppOpfsName(name)) continue;
+      try {
+        const file = await (await root.getFileHandle(name)).getFile();
+        const m = ZIP_STAGING.exec(name);
+        out.push({
+          name,
+          kind: m ? 'zip' : 'tmp',
+          size: file.size,
+          lastModified: file.lastModified,
+          jobId: m ? m[1] : null,
+        });
+      } catch {
+        /* best effort — this entry only */
+      }
+    }
+  } catch {
+    /* OPFS unsupported or not enumerable */
+  }
+  return out;
+}
+
+// Removes one app-owned OPFS file. Refuses any name outside the app's namespace. Returns
+// whether a file was removed; a missing or locked file is false, never a throw.
+export async function deleteAppOpfsFile(root, name) {
+  if (!isAppOpfsName(name)) return false;
+  try {
+    await root.removeEntry(name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Startup sweep for staged ZIPs that are no longer needed: the job was exported at least
+// keepMs ago, or the job record is gone (nothing in the app can reach the file any more).
+// Unexported finished jobs (Save the ZIP again) and unfinished jobs (resume) are kept. A
+// job lookup that throws keeps the file: failing to read the record is not proof it is
+// gone. Returns the removed names. Best-effort; never throws.
+export async function sweepFinishedStaging(
+  root,
+  { loadJob, now = () => Date.now(), keepMs = STAGING_KEEP_AFTER_EXPORT_MS } = {},
+) {
+  const names = [];
+  try {
+    for await (const name of root.keys()) if (ZIP_STAGING.test(name)) names.push(name);
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const name of names) {
+    let job;
+    try {
+      job = await loadJob(ZIP_STAGING.exec(name)[1]);
+    } catch {
+      continue;
+    }
+    const stale = !job || (job.exportedAt != null && now() - job.exportedAt >= keepMs);
+    if (stale && (await deleteAppOpfsFile(root, name))) removed.push(name);
+  }
+  return removed;
+}

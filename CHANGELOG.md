@@ -7,6 +7,14 @@ Heading format: `## [version] — date — Title`
 
 ---
 
+## [1.70.1] — 2026-12-04 — Deleting a ZIP copy never cuts off a save still in progress
+
+Fixes to the new "Browser storage use" section, found in review before it reached the live site. A ZIP sent to your Downloads folder less than a day ago may still be saving, and in Chrome and Edge deleting its copy then stopped the save. Such a copy now asks first, saying so, and "Delete all ZIP copies" leaves it; it still goes by itself a day after saving. A copy the browser refuses to delete (for example because a download in another tab has it open) now says so instead of doing nothing. Each copy is listed by its ZIP file name, with its folder underneath; its state reads "Sent to Downloads", since Bucketer only knows it handed the file over; and the state no longer breaks in the middle of a word.
+
+## [1.70.0] — 2026-12-04 — ZIP downloads no longer fill your disk, and Storage & Privacy shows what Bucketer stores
+
+Every ZIP download is built in the browser's own storage first, then saved to your Downloads folder. The copy left in the browser was never removed unless you pressed Discard on that download, so each ZIP took up its full size twice, and the browser's settings did not always show it: on one computer six old copies held 349 GiB. Bucketer now removes a saved copy by itself a day after it was saved, and removes any copy whose download record is gone, each time it opens. Storage & Privacy has a new first section, "Browser storage use": how much the browser counts for Bucketer, what takes it (ZIP copies, half-written pieces, connections and settings, download and move records, upload history, saved duplicate scans), and every ZIP copy with its folder, size, date and whether it was saved. Each copy has a Delete button, and "Delete all ZIP copies" removes them all at once while keeping your saved connections, settings and upload records. Saved duplicate scans can be cleared there too (BUG-085).
+
 ## [1.69.0] — 2026-10-17 — What's new shows what changed, and the page is lighter
 
 The "What's new" window now shows what each release changed. Since v1.45.0 every release here has been written as a paragraph, and the window only showed bullet lists, so for the last 51 releases it showed a version, a date and a title, with nothing underneath. It now shows the paragraphs too. It also lists only the 10 newest releases, and a "Full changelog on GitLab" link at the end opens the complete history. The whole history was about a seventh of the page Bucketer downloads; the page is now about 100 KB smaller (about 36 KB smaller as sent over the network).

@@ -1,9 +1,29 @@
 // Copyright (C) 2026 HidayahTech, LLC
 // @generated — do not edit directly. Source of truth: CHANGELOG.md (parsed by build.mjs).
 
-export const CURRENT_VERSION = '1.69.0';
+export const CURRENT_VERSION = '1.70.1';
 
 export const CHANGELOG = [
+  {
+    "version": "1.70.1",
+    "date": "2026-12-04",
+    "title": "Deleting a ZIP copy never cuts off a save still in progress",
+    "changes": [
+      {
+        "para": "Fixes to the new \"Browser storage use\" section, found in review before it reached the live site. A ZIP sent to your Downloads folder less than a day ago may still be saving, and in Chrome and Edge deleting its copy then stopped the save. Such a copy now asks first, saying so, and \"Delete all ZIP copies\" leaves it; it still goes by itself a day after saving. A copy the browser refuses to delete (for example because a download in another tab has it open) now says so instead of doing nothing. Each copy is listed by its ZIP file name, with its folder underneath; its state reads \"Sent to Downloads\", since Bucketer only knows it handed the file over; and the state no longer breaks in the middle of a word."
+      }
+    ]
+  },
+  {
+    "version": "1.70.0",
+    "date": "2026-12-04",
+    "title": "ZIP downloads no longer fill your disk, and Storage & Privacy shows what Bucketer stores",
+    "changes": [
+      {
+        "para": "Every ZIP download is built in the browser's own storage first, then saved to your Downloads folder. The copy left in the browser was never removed unless you pressed Discard on that download, so each ZIP took up its full size twice, and the browser's settings did not always show it: on one computer six old copies held 349 GiB. Bucketer now removes a saved copy by itself a day after it was saved, and removes any copy whose download record is gone, each time it opens. Storage & Privacy has a new first section, \"Browser storage use\": how much the browser counts for Bucketer, what takes it (ZIP copies, half-written pieces, connections and settings, download and move records, upload history, saved duplicate scans), and every ZIP copy with its folder, size, date and whether it was saved. Each copy has a Delete button, and \"Delete all ZIP copies\" removes them all at once while keeping your saved connections, settings and upload records. Saved duplicate scans can be cleared there too (BUG-085)."
+      }
+    ]
+  },
   {
     "version": "1.69.0",
     "date": "2026-10-17",
@@ -81,26 +101,6 @@ export const CHANGELOG = [
     "changes": [
       {
         "para": "The account redesign picked in the 2026-10-16 design review (\"accounts A\"). Remembered without asking: the first time a bucket answers, Bucketer saves it on this device: storage address, bucket, key ID and folder, never the secret. You no longer need to save a bucket to find it again (saving still lets you name it), and Sign out keeps the list (it still forgets the secret). Your buckets: the connect screen lists every saved bucket, most recently used first, with its storage address and when you last used it. Pick one and only the secret is left to type; the button names the bucket. \"Forget all on this device\" removes the whole list, and each bucket still has its own Forget, which now says that your files are not touched. Each account in the list opens and closes from the keyboard too, and screen readers hear whether it is open. Fewer things to type: the storage address offers the addresses you have used on this device, then every Amazon S3, Wasabi and DigitalOcean Spaces region; the bucket field offers the buckets you have used at that address. Typing (or letting your password manager fill) a key ID you have used before fills its storage address and the bucket you used last, without overwriting anything you typed. Base folder, provider and region now sit under \"More options\", marked ▸ when closed, which opens by itself when one of them is set. Which bucket am I in? The header now shows the bucket name and its storage address (the address hides on phones), and the browser tab is titled with the bucket. Not in this release: secret-free export/import of the list and pasting a bucket URL, per-bucket regions for Amazon S3 and Wasabi, and a check of how each browser's password manager behaves with the form."
-      }
-    ]
-  },
-  {
-    "version": "1.65.0",
-    "date": "2026-10-16",
-    "title": "A new look: one typeface, a deeper teal, real icons",
-    "changes": [
-      {
-        "para": "The visual refresh picked in the 2026-10-16 design review (\"look B\"). Typeface: the interface now uses Hanken Grotesk, bundled inside the app (it adds about 46 KB to the download and needs no font server; licensed under the SIL Open Font License, whose notice ships inside the app). A host's Content-Security-Policy must allow font-src data:, as the README examples now show; without it the browser falls back to the system font and nothing else changes. Colour and shape: a deep teal primary for buttons, links and the selected state, with a lighter teal in dark mode; a dark ink-teal header; softer two-layer shadows and rounder corners; every text colour reads at 4.5:1 or better in light and dark, including the header buttons and the size column, now checked by the test suite. Icons: the emoji and Unicode symbols on buttons (📁 📄 ✎ ⎘ ↪ ✕ ☰ ☀ 🌙 and the rest) looked different on every system, and ✕ meant Delete, Cancel and Close in different places. They are now one set of line icons: a bin for Delete, ✕ only for Close and Cancel, and folder, document, image, video and archive tiles for file types. Icon-only buttons gained spoken names (\"Save name\", \"Cancel rename\", \"Remove from list\"). Header: the logo now shows on the dark header, with a \"Bucketer\" wordmark beside it. Nothing about how Bucketer works has changed; the layout regroup comes in a later release."
-      }
-    ]
-  },
-  {
-    "version": "1.64.1",
-    "date": "2026-10-16",
-    "title": "Release of the v1.64.0 design floor",
-    "changes": [
-      {
-        "para": "No change to the app beyond v1.64.0, whose GitLab Release never published. One test file in the v1.64.0 commit was not formatted, so CI's format check failed and blocked the release job. The same thing happened to v1.62.2. This release carries the formatting fix, and the pre-push check now refuses to push unformatted code before it tags a version (BUG-080). Everything in v1.64.0 below ships here."
       }
     ]
   }

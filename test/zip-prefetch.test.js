@@ -11,6 +11,10 @@ import {
   sweepOrphanTemps,
   wipeAppOpfsFiles,
   SWEEP_MIN_AGE_MS,
+  listAppOpfsFiles,
+  deleteAppOpfsFile,
+  sweepFinishedStaging,
+  STAGING_KEEP_AFTER_EXPORT_MS,
 } from '../src/lib/zip-prefetch.js';
 
 // Trimmed copy of the fake OPFS root from test/zip-job-run.test.js (write-fault
@@ -297,5 +301,125 @@ describe('wipeAppOpfsFiles (#78)', () => {
     await assert.doesNotReject(wipeAppOpfsFiles(root));
     assert.deepEqual([...root.files.keys()], ['bucketer-zip-a.zip'], 'the other entry is still removed');
     await assert.doesNotReject(wipeAppOpfsFiles({ async removeEntry() {} }));
+  });
+});
+
+// #83: finished ZIP downloads kept their staged copy forever (348.5 GiB in six files on the
+// operator's Firefox, 2026-12-04). These cover the storage view's list/delete and the
+// startup sweep that removes a copy once it is no longer needed.
+describe('listAppOpfsFiles (#83)', () => {
+  test('lists only bucketer-zip-* and bucketer-tmp-* files, with kind, size, date and the staging job id', async () => {
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-job1.zip', new Uint8Array(5));
+    root.lastModified.set('bucketer-zip-job1.zip', 1000);
+    root.files.set('bucketer-tmp-p0', new Uint8Array(2));
+    root.lastModified.set('bucketer-tmp-p0', 2000);
+    root.files.set('unrelated-file.txt', new Uint8Array(9));
+    const list = await listAppOpfsFiles(root);
+    assert.deepEqual(
+      list.sort((a, b) => a.name.localeCompare(b.name)),
+      [
+        { name: 'bucketer-tmp-p0', kind: 'tmp', size: 2, lastModified: 2000, jobId: null },
+        { name: 'bucketer-zip-job1.zip', kind: 'zip', size: 5, lastModified: 1000, jobId: 'job1' },
+      ],
+    );
+  });
+
+  test('best-effort: a root without keys() gives an empty list, and one unreadable entry is skipped', async () => {
+    assert.deepEqual(await listAppOpfsFiles({}), []);
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-a.zip', new Uint8Array(1));
+    root.files.set('bucketer-zip-b.zip', new Uint8Array(1));
+    const realGet = root.getFileHandle.bind(root);
+    root.getFileHandle = async (name, o) => {
+      if (name === 'bucketer-zip-a.zip') throw new Error('locked');
+      return realGet(name, o);
+    };
+    assert.deepEqual(
+      (await listAppOpfsFiles(root)).map((f) => f.name),
+      ['bucketer-zip-b.zip'],
+    );
+  });
+});
+
+describe('deleteAppOpfsFile (#83)', () => {
+  test('removes an app file and reports it; refuses any other name and leaves it in place', async () => {
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-job1.zip', new Uint8Array(1));
+    root.files.set('unrelated-file.txt', new Uint8Array(1));
+    assert.equal(await deleteAppOpfsFile(root, 'bucketer-zip-job1.zip'), true);
+    assert.equal(await deleteAppOpfsFile(root, 'unrelated-file.txt'), false);
+    assert.equal(await deleteAppOpfsFile(root, 'bucketer-zip-missing.zip'), false, 'a missing file is not an error');
+    assert.deepEqual([...root.files.keys()], ['unrelated-file.txt']);
+  });
+});
+
+describe('sweepFinishedStaging (#83)', () => {
+  const NOW = 2_000_000_000_000;
+  const OLD_EXPORT = NOW - STAGING_KEEP_AFTER_EXPORT_MS - 1;
+  const RECENT_EXPORT = NOW - 60_000; // a minute ago: the browser may still be reading it
+
+  test('removes a staged ZIP exported long enough ago, and one whose job record is gone; keeps a recent export, an unexported job and a paused job', async () => {
+    const root = fakeOpfsRoot();
+    for (const id of ['old', 'recent', 'unsaved', 'paused', 'gone'])
+      root.files.set(`bucketer-zip-${id}.zip`, new Uint8Array(1));
+    root.files.set('bucketer-tmp-p0', new Uint8Array(1)); // not this sweep's business
+    root.files.set('unrelated-file.txt', new Uint8Array(1));
+    const jobs = {
+      old: { id: 'old', status: 'done', exportedAt: OLD_EXPORT },
+      recent: { id: 'recent', status: 'done', exportedAt: RECENT_EXPORT },
+      unsaved: { id: 'unsaved', status: 'done' }, // "Save the ZIP again" still needs it
+      paused: { id: 'paused', status: 'paused' },
+    };
+    const removed = await sweepFinishedStaging(root, { loadJob: async (id) => jobs[id] ?? null, now: () => NOW });
+    assert.deepEqual(removed.sort(), ['bucketer-zip-gone.zip', 'bucketer-zip-old.zip']);
+    assert.deepEqual([...root.files.keys()].sort(), [
+      'bucketer-tmp-p0',
+      'bucketer-zip-paused.zip',
+      'bucketer-zip-recent.zip',
+      'bucketer-zip-unsaved.zip',
+      'unrelated-file.txt',
+    ]);
+  });
+
+  test('a job lookup that fails keeps the file (no record read is not the same as no record)', async () => {
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-x.zip', new Uint8Array(1));
+    const removed = await sweepFinishedStaging(root, {
+      loadJob: async () => {
+        throw new Error('IndexedDB unavailable');
+      },
+      now: () => NOW,
+    });
+    assert.deepEqual(removed, []);
+    assert.equal(root.files.has('bucketer-zip-x.zip'), true);
+  });
+
+  test('best-effort: a root without keys() or a failing removeEntry never throws', async () => {
+    await assert.doesNotReject(sweepFinishedStaging({}, { loadJob: async () => null }));
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-a.zip', new Uint8Array(1));
+    root.removeEntry = async () => {
+      throw new Error('locked');
+    };
+    await assert.doesNotReject(sweepFinishedStaging(root, { loadJob: async () => null }));
+  });
+});
+
+// QA pass 1 (#83): the boundary was unpinned (a 2-minute keep, or > for >=, passed the tests).
+describe('sweepFinishedStaging boundary (#83)', () => {
+  test('the keep is one day, and a copy exported exactly that long ago goes while one a millisecond younger stays', async () => {
+    assert.equal(STAGING_KEEP_AFTER_EXPORT_MS, 24 * 60 * 60 * 1000);
+    const NOW = 3_000_000_000_000;
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-edge.zip', new Uint8Array(1));
+    root.files.set('bucketer-zip-young.zip', new Uint8Array(1));
+    const jobs = {
+      edge: { id: 'edge', status: 'done', exportedAt: NOW - 24 * 60 * 60 * 1000 },
+      young: { id: 'young', status: 'done', exportedAt: NOW - 24 * 60 * 60 * 1000 + 1 },
+    };
+    const removed = await sweepFinishedStaging(root, { loadJob: async (id) => jobs[id], now: () => NOW });
+    assert.deepEqual(removed, ['bucketer-zip-edge.zip']);
+    assert.deepEqual([...root.files.keys()], ['bucketer-zip-young.zip']);
   });
 });

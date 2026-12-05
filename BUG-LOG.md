@@ -4,6 +4,83 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-085 — Finished ZIP downloads kept a full copy in browser storage forever (349 GiB on one Firefox)
+
+**Date:** 2026-12-04 · GitLab #83 · present since v1.46.0 (ZIP download) · fixed in v1.70.0
+
+**Symptom.** On the operator's Firefox, Bucketer's site storage held 348.5 GiB (374,229,068,350
+bytes, the whole `storage/default/https+++bucketer.hidayahtech.net/fs` folder). It was six
+`bucketer-zip-<job>.zip` staging files: ZIPs already saved to Downloads, so each took its size
+twice. Firefox's Manage Data did not show the space, and Storage & Privacy showed no sizes and
+nothing for staged ZIPs, so the only sign was a full disk.
+
+**Root cause (verified in code; sizes verified on his disk with a read-only query of Firefox's
+OPFS index).** When a ZIP job finishes, `handleZipStart` (`App.jsx`) marks it DONE, `exportZip`
+hands the browser a blob URL of the staging file (the browser saves a copy), and sets
+`exportedAt`. Nothing removed the staging file afterwards. Only `api.discard` did, from the
+per-bucket "Confirmed complete" list. The startup sweep (`sweepOrphanTemps`) removes only aged
+`bucketer-tmp-*`. BUG-074 (#78) had already listed this as not addressed. Not checked: why
+Firefox's Manage Data didn't count the files (the index marked them `tracked = 0`).
+
+**Fix.** `zip-prefetch.js`: `sweepFinishedStaging` runs at app start, after `sweepOrphanTemps`.
+It removes a staged ZIP when its job was exported at least `STAGING_KEEP_AFTER_EXPORT_MS` (24 h)
+ago, or when its job record is gone. It keeps the copy if the job lookup throws. It can't remove
+the copy at export: a blob-URL download gives no signal for when the browser has finished
+reading the file. Unexported finished jobs ("Save the ZIP again") and unfinished jobs (resume)
+keep theirs. New `listAppOpfsFiles` / `deleteAppOpfsFile` (refuses names outside `bucketer-zip-`
+/ `bucketer-tmp-`) back a new first section of Storage & Privacy, "Browser storage use"
+(`StorageUse.jsx`). It shows the browser's estimate, what each kind of stored data takes, and
+every ZIP copy with its download, state, date and size. Each copy has a Delete, and "Delete all
+ZIP copies" asks first, then keeps connections, settings and records. Deleting a finished job's
+copy also removes that job's record, as Discard does. A copy being written in this tab can't be
+deleted. Saved duplicate scans get a count and a Clear (`countScanResults` /
+`clearAllScanResults`). Same class elsewhere: prefetch temps were already swept by age, and
+Clear all app data already removes both kinds (BUG-074).
+
+**Test.** Unit: `test/zip-prefetch.test.js` (listAppOpfsFiles, deleteAppOpfsFile,
+sweepFinishedStaging: old export removed, missing job removed, recent export, unexported and
+paused kept, failing lookup kept, best-effort). `test/dedup-scan-store.test.js` (count and
+clear). Component: `test/components/storage-modal.test.jsx` "browser storage use (#83)": list,
+single Delete, Delete all with its confirm, a live job blocked. E2E:
+`test/e2e/browser/storage-use.test.mjs`. **Matched pair**, image
+`mcr.microsoft.com/playwright:v1.60.0-noble`, desktop lanes, on the testbox:
+- **PRE** (main 5ee0092 + the spec, testbox run 20261204-144120):
+  chromium 0/2 and firefox 0/2. The left-over ZIP is still listed after the reload, and the
+  sweep precondition fails. WebKit 2 skipped.
+- **POST** (the fix, testbox run 20261204-144313): chromium 2/2, firefox 2/2, webkit 2 skipped.
+- **Sideways, POST:** `download-zip.test.mjs` and `storage-wipe.test.mjs` pass on chromium 5/0/1,
+  firefox 5/0/1, webkit 2/0/4 (testbox run 20261204-144357).
+- **Harness fidelity:** WebKit exposes no OPFS in this harness, so both new tests skip there.
+  "Exported a day ago" needs a job record and a clock a day ahead, which the e2e harness cannot
+  represent; that half is covered by unit tests only.
+
+**Why it wasn't caught earlier.** The ZIP design kept staging for "Save the ZIP again" and never
+said when an exported copy goes. BUG-074 named the gap and left it open. No test or view looked
+at how much OPFS held after a finished job. Every spec checked the ZIP's contents, never what was
+left behind.
+
+**QA pass 1 (independent, MR !28 at 60e501e1), fixed before merge in v1.70.1.**
+- MEDIUM: in Chromium, Delete on a copy the browser was still saving cancelled the save. Now a copy sent to
+  Downloads less than `STAGING_KEEP_AFTER_EXPORT_MS` ago is deleted only after a warning that the save may still be
+  running, and Delete all leaves it. The row's state reads "Sent to Downloads", because Bucketer knows only that it
+  handed the file over.
+- Smalls: a delete the browser refused (a file another tab has open) said nothing; it now shows a message. The state
+  column broke mid-word; it now breaks only between words. A row named the folder; it now names the ZIP, with the
+  folder under it. The 24 h boundary was unpinned; it is now pinned at exactly the keep and one millisecond under.
+- Tests: 4 new component tests that fail at 60e501e1 and pass with the fix, plus a boundary unit test. New e2e arm
+  "a copy sent to Downloads a minute ago is not deleted on one click; the confirm deletes it". Matched pair on the
+  testbox, same image, desktop:
+  - PRE (60e501e1 + the spec, runs 20261204-172213 and, with the rewritten spec below, 20261204-173313): chromium
+    and firefox fail that arm (no warning; Delete acted at once). WebKit skips it.
+  - POST (run 20261204-172250, with `download-zip` and `storage-wipe`): chromium 8/0/1, firefox 8/0/1, webkit 2/0/7.
+  - The spec's own race: MR pipeline 420 failed every Firefox lane on arm 1. The app's start-up sweep removed the
+    freshly seeded orphan before the test's precondition read it. The app did what it should. The view arms now
+    give their copies job records the sweep always keeps, and arm 1 has no precondition read. POST, rewritten spec:
+    all 9 engine × device lanes (run 20261204-173420) pass, and Firefox × 3 devices pass again (run
+    20261204-173515).
+  - The cancelled save itself was shown by the QA pass's own probe in Chromium. The arm checks the guard, not the
+    browser's save.
+
 ## BUG-084 — The in-app "What's new" showed only titles for every release since v1.45.0
 
 **Date:** 2026-10-17 · present v1.45.0 through v1.68.2 · fixed in v1.69.0

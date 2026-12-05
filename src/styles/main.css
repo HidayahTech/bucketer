@@ -1076,6 +1076,8 @@ details[open] .sv-summary::before { transform: rotate(90deg); }
   border-bottom: 1px solid var(--border); vertical-align: middle;
 }
 .sv-table tbody tr:last-child td { border-bottom: none; }
+/* #83: the ZIP copy's state is words, not a key; break between words only. */
+.sv-val.sv-zip-state { word-break: normal; overflow-wrap: break-word; }
 .sv-mono { font-family: var(--mono); font-size: .82rem; }
 .sv-nil  { color: var(--text-muted); font-style: italic; }
 .sv-muted { color: var(--text-muted); }
