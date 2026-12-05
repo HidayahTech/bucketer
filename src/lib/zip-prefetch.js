@@ -482,14 +482,16 @@ export async function listAppOpfsFiles(root) {
 }
 
 // Removes one app-owned OPFS file. Refuses any name outside the app's namespace. Returns
-// whether a file was removed; a missing or locked file is false, never a throw.
+// whether the file is gone afterwards: a file already gone (another tab or the startup sweep
+// removed it) is true (#86); a file the browser will not remove (open, locked) is false,
+// never a throw.
 export async function deleteAppOpfsFile(root, name) {
   if (!isAppOpfsName(name)) return false;
   try {
     await root.removeEntry(name);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return e?.name === 'NotFoundError';
   }
 }
 

@@ -4,6 +4,68 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-087 — An already-gone ZIP copy got the "in use by another tab" message
+
+**Date:** 2026-12-05 · GitLab #86 · present since v1.70.1 · fixed in v1.70.2
+
+**Symptom.** In Storage & Privacy → Browser storage use, Delete on a ZIP copy that another tab
+or the start-up sweep had already removed said the browser refused because the copy was in use,
+"perhaps by a download running in another tab", then dropped the row. It could send the user
+looking for a tab that does not exist. Found by QA pass 2 on MR !28.
+
+**Root cause (verified in code).** `deleteAppOpfsFile` (`zip-prefetch.js`) returned `false` for
+every `removeEntry` error, `NotFoundError` included, and `StorageUse.removeCopy` reads `false` as
+"refused".
+
+**Fix.** `deleteAppOpfsFile` returns whether the file is gone afterwards: `NotFoundError` is
+`true`; any other error (`NoModificationAllowedError`, a lock) stays `false`. The view then
+treats a gone copy as deleted, and a finished job's record goes with it, as for any Delete. The
+other caller, `sweepFinishedStaging`, ignores the difference (App.jsx drops its return value).
+
+**Test.** Unit `test/zip-prefetch.test.js` "deleteAppOpfsFile": a missing file is now `true`; a
+locked file is `false`. Component `test/components/storage-modal.test.jsx` "a copy that is
+already gone counts as deleted": fails before the fix (no record removed, refusal shown),
+passes after; the existing "a delete the browser refuses … says so" still passes.
+
+**Why it wasn't caught earlier.** The refusal message was added in v1.70.1's QA fix and tested
+only with a lock error; "already gone" was folded into the same `false`.
+
+## BUG-086 — Storage view: Delete cut to "De" at 1280 px, and words broken mid-word
+
+**Date:** 2026-12-05 · GitLab #85, #87 · #85 regressed in v1.70.1; #87 present since v1.70.0 ·
+fixed in v1.70.2
+
+**Symptom.** In Storage & Privacy → Browser storage use, at a 1280 px window the ZIP-copy table
+was 568 px wide in a 530 px modal body, so every Delete button showed as "De" until scrolled
+sideways (on a phone, 568 in 317). The overview table broke words mid-word ("r/emoved",
+"minu/tes"). Found by QA pass 2 on MR !28.
+
+**Root cause (verified by measurement).** The view reused the inspector's key/value table
+classes: `.sv-key` is `white-space: nowrap`, so the long internal file name
+`bucketer-zip-<uuid>.zip` (and a title that falls back to it) set the column's width; `.sv-val`
+is `word-break: break-all`, made for keys and URLs, so prose broke anywhere. v1.70.1 fixed the
+state column alone with `word-break: normal`, which stopped it shrinking to absorb the overflow:
+that is the #85 regression.
+
+**Fix.** Both tables in `StorageUse.jsx` get `.sv-use`, which lets the key column wrap
+(`white-space: normal`), breaks values between words (`word-break: normal; overflow-wrap:
+break-word`), and lets only file names (`.sv-file-name`: the row's title and the internal name)
+wrap anywhere. Scoped to this view: the inspector's other tables keep their rules.
+
+**Test.** E2E `test/e2e/browser/storage-use.test.mjs` "#85 #87": at 1280 and 390 px, each
+Delete lies inside the modal body, no word outside a file name spans two lines, and every row
+still shows its internal name (presence). **Matched pair**, image
+`mcr.microsoft.com/playwright:v1.60.0-noble`, desktop lanes, on the testbox:
+- **PRE** (main 6e57aa5 + the spec, run 20261205-001532): chromium and firefox fail both new arms
+  (1280 and 390); the three #83 arms pass in both. WebKit skips all (no OPFS in this harness).
+- **POST** (the fix, run 20261205-001627, with `storage-wipe`, `download-zip`, `versioning`,
+  `smoke`, `journeys` as sideways checks): chromium 20/0/1, firefox 20/0/1, webkit 12/0/9.
+- **Harness fidelity:** WebKit exposes no OPFS here, so the layout arms skip there; the CSS has
+  no engine-specific part, but Safari's layout is not measured by this spec.
+
+**Why it wasn't caught earlier.** The v1.70.1 fix was checked on the one column it changed; no
+test measured the table against the modal at a laptop width.
+
 ## BUG-085 — Finished ZIP downloads kept a full copy in browser storage forever (349 GiB on one Firefox)
 
 **Date:** 2026-12-04 · GitLab #83 · present since v1.46.0 (ZIP download) · fixed in v1.70.0

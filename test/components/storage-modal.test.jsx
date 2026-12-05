@@ -446,6 +446,27 @@ describe('StorageModal — browser storage use, QA pass 1 fixes (#83)', () => {
     }
   });
 
+  // #86 (QA pass 2): a copy already gone (another tab deleted it, or the start-up sweep ran)
+  // got the "in use … another tab" message. It is deleted as far as the user is concerned.
+  test('a copy that is already gone counts as deleted: no "in use" message, and a finished job’s record goes too', async () => {
+    const root = fakeRoot([['bucketer-zip-gone.zip', 10, Date.now()]]);
+    const { deps, deleted } = storageDeps(root, { gone: { id: 'gone', status: 'done', exportedAt: 1 } });
+    const { text, query, queryAll, cleanup } = mount(h(StorageModal, defaultProps({ storageDeps: deps })));
+    try {
+      await settle(text);
+      root.files.delete('bucketer-zip-gone.zip'); // another tab got there first
+      fire(query('[data-testid="zip-copy-delete"]'), 'click');
+      for (let i = 0; i < 50 && queryAll('[data-testid="zip-copy-row"]').length !== 0; i++)
+        await new Promise((r) => setTimeout(r, 0));
+      assert.equal(queryAll('[data-testid="zip-copy-row"]').length, 0, 'the row is gone');
+      assert.deepEqual(deleted, ['gone'], 'the finished job’s record is removed with it');
+      assert.ok(!text().includes('could not be deleted'), 'no refusal is reported');
+      assert.ok(!text().includes('in use'), 'nothing claims the copy is in use');
+    } finally {
+      cleanup();
+    }
+  });
+
   test('a row names the saved ZIP file, with its folder underneath', async () => {
     const root = fakeRoot([['bucketer-zip-j1.zip', 10, Date.now()]]);
     const { deps } = storageDeps(root, {

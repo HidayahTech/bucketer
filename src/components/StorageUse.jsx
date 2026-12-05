@@ -98,7 +98,8 @@ export function StorageUse({ deps, logCount, resumeCount }) {
   // A finished job has nothing left once its copy is gone (no resume, and "Save the ZIP
   // again" would save an empty file), so its record goes with it, as Discard does. An
   // unfinished job keeps its record: both ZIP engines rebuild a missing staging file.
-  // Returns false when the browser refused (the file is open, for example by another tab).
+  // Returns false when the browser refused (the file is open, for example by another tab); a
+  // copy already gone counts as deleted (#86).
   async function removeCopy(z) {
     if (!(await deleteAppOpfsFile(use.root, z.name))) return false;
     if (z.job?.status === JOB_STATUS.DONE) await safe(() => deps.deleteJob(z.jobId), null);
@@ -151,7 +152,7 @@ export function StorageUse({ deps, logCount, resumeCount }) {
           : 'This browser does not report how much storage Bucketer uses.'}
       </p>
 
-      <table class="sv-table">
+      <table class="sv-table sv-use">
         <thead>
           <tr>
             <th>What</th>
@@ -224,14 +225,16 @@ export function StorageUse({ deps, logCount, resumeCount }) {
       {use.zips.length === 0 ? (
         <p class="sv-empty-state">No ZIP copies are stored.</p>
       ) : (
-        <table class="sv-table">
+        <table class="sv-table sv-use">
           <tbody>
             {use.zips.map((z) => {
               const isActive = active.has(z.jobId);
               return (
                 <tr key={z.name} data-testid="zip-copy-row">
                   <td class="sv-key">
-                    {z.job?.zipName || z.job?.label || z.job?.prefix || z.job?.bucket || z.name}
+                    <span class="sv-file-name">
+                      {z.job?.zipName || z.job?.label || z.job?.prefix || z.job?.bucket || z.name}
+                    </span>
                     {z.job?.zipName && (z.job.label || z.job.prefix) && (
                       <>
                         <br />
@@ -239,7 +242,7 @@ export function StorageUse({ deps, logCount, resumeCount }) {
                       </>
                     )}
                     <br />
-                    <span class="sv-key-name">{z.name}</span>
+                    <span class="sv-key-name sv-file-name">{z.name}</span>
                   </td>
                   <td class="sv-val sv-zip-state">
                     {zipState(z, isActive)}

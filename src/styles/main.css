@@ -1076,8 +1076,12 @@ details[open] .sv-summary::before { transform: rotate(90deg); }
   border-bottom: 1px solid var(--border); vertical-align: middle;
 }
 .sv-table tbody tr:last-child td { border-bottom: none; }
-/* #83: the ZIP copy's state is words, not a key; break between words only. */
-.sv-val.sv-zip-state { word-break: normal; overflow-wrap: break-word; }
+/* #83, #85, #87: the storage-use tables hold words, not keys or values: break between words
+   only, and let the long internal file name (bucketer-zip-<id>.zip) wrap anywhere, so it no
+   longer sets the table's width and pushes Delete out of the modal. */
+.sv-use .sv-key { white-space: normal; }
+.sv-use .sv-val { word-break: normal; overflow-wrap: break-word; }
+.sv-use .sv-file-name { overflow-wrap: anywhere; }
 .sv-mono { font-family: var(--mono); font-size: .82rem; }
 .sv-nil  { color: var(--text-muted); font-style: italic; }
 .sv-muted { color: var(--text-muted); }
