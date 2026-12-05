@@ -189,3 +189,91 @@ describe('#83 — staged ZIP copies are removed', () => {
     }
   });
 });
+
+// #85 + #87 (QA pass 2 on MR !28): at 1280 px the ZIP table was wider than the modal body, so
+// each Delete showed as "De"; and the overview's text broke mid-word ("r/emoved", "minu/tes").
+// Observables, per viewport: every Delete button lies wholly inside the modal body's visible
+// width (presence: the button is there and measured), and no word in the view's tables spans
+// two lines, except file names (.sv-file-name: the ZIP's name and the internal
+// bucketer-zip-<id>.zip), identifiers allowed to wrap on a narrow screen. Seeded with real UUID
+// job ids: that long internal name is what set the table's width. The file names must still be
+// there (presence), so the skip cannot hide an empty view.
+describe('#85 #87 — the storage view fits the modal and breaks text between words', () => {
+  const uuid = (c) => `${c}1b2c3d4-e5f6-4789-9abc-def012345678`;
+  for (const [vw, vh] of [
+    [1280, 800],
+    [390, 844],
+  ]) {
+    e2eTest(`at ${vw} px every Delete is fully visible and no word breaks mid-word`, async (t) => {
+      const context = await newE2EContext(browser);
+      const page = await newE2EPage(context);
+      try {
+        await page.setViewportSize({ width: vw, height: vh });
+        await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+        if (!(await hasOpfs(page))) return t.skip('no OPFS on this lane (harness fidelity, see header)');
+        // Records the startup sweep keeps (unfinished, or sent a minute ago), with real job ids.
+        await putJobs(page, [
+          {
+            id: uuid('a'),
+            status: 'done',
+            delivery: 'zip',
+            zipName: 'my-bucket-photos-2026.zip',
+            prefix: 'photos/2026/',
+            exportedAt: Date.now() - 60_000,
+          },
+          { id: uuid('b'), status: 'paused', delivery: 'zip', zipName: 'c.zip', label: 'Selection (3 items)' },
+          // No name of its own: the row shows the internal file name as its title.
+          { id: uuid('c'), status: 'paused', delivery: 'zip' },
+        ]);
+        await seed(
+          page,
+          ['a', 'b', 'c'].map((c) => `bucketer-zip-${uuid(c)}.zip`),
+        );
+
+        await openView(page, 3);
+        const res = await page.evaluate(() => {
+          const body = document.querySelector('.storage-modal-body');
+          const bodyRect = body.getBoundingClientRect();
+          const right = bodyRect.left + body.clientWidth;
+          const deletes = [...document.querySelectorAll('[data-testid="zip-copy-delete"]')].map((b) => {
+            const r = b.getBoundingClientRect();
+            return { text: b.textContent, inside: r.width > 0 && r.left >= bodyRect.left - 1 && r.right <= right + 1 };
+          });
+          const broken = [];
+          for (const cell of document.querySelectorAll('.sv-table td, .sv-table th')) {
+            const w = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+            for (let n = w.nextNode(); n; n = w.nextNode()) {
+              if (n.parentElement.closest('.sv-file-name')) continue; // file names may wrap
+              const re = /\S+/g;
+              let m;
+              while ((m = re.exec(n.data))) {
+                const range = document.createRange();
+                range.setStart(n, m.index);
+                range.setEnd(n, m.index + m[0].length);
+                if (new Set([...range.getClientRects()].map((x) => Math.round(x.top))).size > 1) broken.push(m[0]);
+              }
+            }
+          }
+          const names = [...document.querySelectorAll('[data-testid="zip-copy-row"] .sv-key-name')].map(
+            (e) => e.textContent,
+          );
+          return { deletes, broken, names, scroll: [body.scrollWidth, body.clientWidth] };
+        });
+        assert.deepEqual(
+          res.names.sort(),
+          ['a', 'b', 'c'].map((c) => `bucketer-zip-${uuid(c)}.zip`),
+          'each row still shows its internal file name',
+        );
+        assert.equal(res.deletes.length, 3, 'every row has a Delete button');
+        assert.deepEqual(
+          res.deletes.map((d) => d.inside),
+          [true, true, true],
+          `each Delete is inside the modal body (body scroll/client width ${res.scroll.join('/')})`,
+        );
+        assert.deepEqual(res.broken, [], 'no word in the tables breaks across lines');
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});

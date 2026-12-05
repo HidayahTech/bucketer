@@ -349,8 +349,21 @@ describe('deleteAppOpfsFile (#83)', () => {
     root.files.set('unrelated-file.txt', new Uint8Array(1));
     assert.equal(await deleteAppOpfsFile(root, 'bucketer-zip-job1.zip'), true);
     assert.equal(await deleteAppOpfsFile(root, 'unrelated-file.txt'), false);
-    assert.equal(await deleteAppOpfsFile(root, 'bucketer-zip-missing.zip'), false, 'a missing file is not an error');
+    assert.equal(
+      await deleteAppOpfsFile(root, 'bucketer-zip-missing.zip'),
+      true,
+      'a file already gone is not there: done (#86)',
+    );
     assert.deepEqual([...root.files.keys()], ['unrelated-file.txt']);
+  });
+
+  test('a file the browser will not remove (open, locked) is false, never a throw (#86)', async () => {
+    const root = fakeOpfsRoot();
+    root.files.set('bucketer-zip-busy.zip', new Uint8Array(1));
+    root.removeEntry = async () => {
+      throw Object.assign(new Error('locked'), { name: 'NoModificationAllowedError' });
+    };
+    assert.equal(await deleteAppOpfsFile(root, 'bucketer-zip-busy.zip'), false);
   });
 });
 

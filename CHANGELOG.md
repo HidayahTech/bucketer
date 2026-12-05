@@ -7,6 +7,10 @@ Heading format: `## [version] — date — Title`
 
 ---
 
+## [1.70.2] — 2026-12-05 — Every Delete button in Storage & Privacy fits, and the text breaks between words
+
+Three small fixes to the "Browser storage use" section of Storage & Privacy. On an ordinary laptop screen the list of ZIP copies was wider than the window, so each Delete button showed only as "De" until you scrolled sideways; it now fits, on a phone too, with the long internal file name wrapping instead. The table above it no longer breaks words in the middle ("r/emoved", "minu/tes"). And deleting a ZIP copy that was already gone (another tab or Bucketer's own clean-up removed it first) no longer says the copy is in use in another tab: it simply leaves the list. Separately, a part of Amazon's storage library moves to its newest release, which drops an XML reader with two published slow-down flaws; Bucketer in the browser never used that reader (it reads storage replies with the browser's own), so this clears the security check rather than changing what you get.
+
 ## [1.70.1] — 2026-12-04 — Deleting a ZIP copy never cuts off a save still in progress
 
 Fixes to the new "Browser storage use" section, found in review before it reached the live site. A ZIP sent to your Downloads folder less than a day ago may still be saving, and in Chrome and Edge deleting its copy then stopped the save. Such a copy now asks first, saying so, and "Delete all ZIP copies" leaves it; it still goes by itself a day after saving. A copy the browser refuses to delete (for example because a download in another tab has it open) now says so instead of doing nothing. Each copy is listed by its ZIP file name, with its folder underneath; its state reads "Sent to Downloads", since Bucketer only knows it handed the file over; and the state no longer breaks in the middle of a word.
