@@ -1673,7 +1673,7 @@ describe('download call sites use the shared presign helper (BUG-049)', () => {
 // therefore silent and unbounded; it reached 13 releases before anyone noticed.
 //
 // Bump with `npm version <x> --no-git-tag-version`, which updates all three fields at once.
-// (--no-git-tag-version because the pre-push hook owns tagging.)
+// (--no-git-tag-version because the release job on main creates the tag.)
 describe('package-lock.json tracks package.json', () => {
   const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(resolve(ROOT, 'package-lock.json'), 'utf8'));
@@ -1688,10 +1688,9 @@ describe('package-lock.json tracks package.json', () => {
   });
 });
 
-// BUG-080: the pre-push hook auto-tags the version commit, and CI's `format` job blocks — a
-// failing `format` skips `reproducibility`, which `release` needs, so the tag gets NO GitLab
-// Release (v1.62.2 and v1.64.0 both shipped tagless this way). The hook's format check was
-// advisory (`|| echo`), so it let the doomed commit through and tagged it. It must abort.
+// BUG-080: CI's `format` job blocks, and a red test stage skips `release` (v1.62.2 and v1.64.0
+// got no GitLab Release this way). The hook's format check was advisory (`|| echo`), so it let
+// the doomed commit through. It must abort.
 describe('pre-push hook: formatting blocks the push (BUG-080)', () => {
   const hook = readFileSync(resolve(ROOT, '.githooks/pre-push'), 'utf8');
   const line = hook.split('\n').find((l) => /npm run format:check/.test(l) && !l.trim().startsWith('#'));
@@ -1704,12 +1703,41 @@ describe('pre-push hook: formatting blocks the push (BUG-080)', () => {
     assert.ok(!/\|\|\s*echo/.test(line), `format:check failure must abort the push, got: ${line.trim()}`);
     assert.ok(/exit 1/.test(line) || !/\|\|/.test(line), `format:check must exit non-zero on failure: ${line.trim()}`);
   });
+});
 
-  test('format:check runs before the hook creates the version tag', () => {
-    assert.ok(
-      hook.indexOf('npm run format:check') < hook.indexOf('git tag'),
-      'format:check must run before the tag is created',
-    );
+// BUG-091: the hook tagged any new version it saw, on any branch, and pushed the tag, which
+// published a public release before the change was checked or merged (v1.70.3). Runs the real
+// hook with a stub `npm` that passes and a stub `git` that knows no tag and records its calls.
+describe('pre-push hook: a push publishes nothing (BUG-091)', () => {
+  test('pushing a branch with a new version creates and pushes no tag', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bucketer-hook-'));
+    const log = join(dir, 'calls');
+    for (const [name, code] of [
+      ['npm', 0],
+      ['git', '$([ "$1" = rev-parse ] && echo 1 || echo 0)'],
+    ]) {
+      writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\nexit ${code}\n`);
+      chmodSync(join(dir, name), 0o755);
+    }
+    try {
+      const r = spawnSync('sh', [resolve(ROOT, '.githooks/pre-push')], {
+        cwd: ROOT,
+        input: `refs/heads/x ${'a'.repeat(40)} refs/heads/x ${'0'.repeat(40)}\n`,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      });
+      const calls = readFileSync(log, 'utf8');
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      assert.match(calls, /npm run test:e2e:node/, 'the gate ran');
+      assert.ok(!/^git (tag|push)/m.test(calls), `the hook must not tag or push:\n${calls}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('npm install no longer makes a push carry local tags along', () => {
+    const { prepare } = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).scripts;
+    assert.ok(!/followTags true/.test(prepare), prepare);
   });
 });
 

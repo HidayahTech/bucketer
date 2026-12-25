@@ -4,6 +4,36 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-091 — Pushing a work branch published a public release before it was checked or approved
+
+**Date:** 2026-12-25 · GitLab #92 · v1.70.3 went out this way · fixed in the repo's tooling (no app release)
+
+**Symptom.** v1.70.3 became a public release, with its HTML file to download, at 03:06 CST, while
+its merge request waited for its independent check. The check then found a data-loss fault in it
+(BUG-090). The live site follows `main` and was not touched. v1.70.1 and v1.70.2 were also released
+before they were merged.
+
+**Root cause (verified).** `.githooks/pre-push` tagged whatever version `package.json` held, on any
+branch, and pushed the tag. Any `v*` tag pipeline ran the `release` job. That was written when every
+push had a click of its own; work branches have been pushed without one since 2026-12-09.
+
+**Fix.** The hook tags nothing, and tags start no pipeline. The `release` job runs only for a push
+to `main`, after every blocking job there passed, publishes the `package.json` version if it has no
+release, and creates the tag at the merge commit. It stops when the tag already sits on another
+commit, or when GitLab can't say whether the release exists. `npm install` no longer sets
+`push.followTags`. No other fleet repo's pre-push hook creates tags (searched `~/dev`).
+
+**Not covered.** The job creating the tag and release on GitLab itself: only a real `main` pipeline
+with a new version shows that. A branch cut before this fix still has the old hook and pipeline
+file until it takes `main`.
+
+**Why it wasn't caught earlier.** The rule "the tag push rides on the push you already confirmed"
+was true when written; nothing tied it to the later change of when pushes need a click.
+
+**Test case.** `test/source-invariants.test.js` runs the real hook on a branch push and asserts no
+`git tag` or `git push`. `test/release.test.js` runs the real script against a stand-in API.
+`test/e2e-matrix-helpers.test.js` guards the pipeline rules. All three fail on 97d4025.
+
 ## BUG-090 — Undelete, then "Purge all", permanently deleted the restored file
 
 **Date:** 2026-12-25 · found by the independent QA of MR !30 · present since v1.0.0 (74d669c,
