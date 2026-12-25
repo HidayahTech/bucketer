@@ -1,21 +1,19 @@
 // Copyright (C) 2026 HidayahTech, LLC
-// CI release script — uploads dist/index.html to the Package Registry and
-// creates a GitLab Release with the CHANGELOG description for the tagged version.
-// Runs in the CI release job; requires CI_COMMIT_TAG, CI_JOB_TOKEN,
-// CI_PROJECT_ID, and CI_API_V4_URL to be set (all predefined in GitLab CI).
+// CI release script — publishes the version in package.json: uploads dist/index.html to the
+// Package Registry, then creates the GitLab Release (CHANGELOG description) and its tag at this
+// commit. Does nothing when that version already has a release. Runs in main's CI release job;
+// requires CI_COMMIT_SHA, CI_JOB_TOKEN, CI_PROJECT_ID and CI_API_V4_URL (all predefined).
 
 import { readFileSync } from 'fs';
-import { request } from 'https';
-import { URL } from 'url';
 import { releaseNotes } from './changelog-release.mjs';
 
-const TAG = process.env.CI_COMMIT_TAG;
+const SHA = process.env.CI_COMMIT_SHA;
 const TOKEN = process.env.CI_JOB_TOKEN;
 const PROJECT = process.env.CI_PROJECT_ID;
 const API_V4 = process.env.CI_API_V4_URL;
 
 for (const [name, val] of Object.entries({
-  CI_COMMIT_TAG: TAG,
+  CI_COMMIT_SHA: SHA,
   CI_JOB_TOKEN: TOKEN,
   CI_PROJECT_ID: PROJECT,
   CI_API_V4_URL: API_V4,
@@ -26,31 +24,38 @@ for (const [name, val] of Object.entries({
   }
 }
 
-const VERSION = TAG.replace(/^v/, '');
+const VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const TAG = `v${VERSION}`;
 const FILENAME = `bucketer-${TAG}.html`;
 const INTEGRITY_FILENAME = `bucketer-${TAG}.integrity.json`;
-const PKG_BASE = `${API_V4}/projects/${PROJECT}/packages/generic/bucketer/${VERSION}`;
+const PROJECT_URL = `${API_V4}/projects/${PROJECT}`;
+const PKG_BASE = `${PROJECT_URL}/packages/generic/bucketer/${VERSION}`;
 const PKG_URL = `${PKG_BASE}/${FILENAME}`;
 const INTEGRITY_URL = `${PKG_BASE}/${INTEGRITY_FILENAME}`;
 
-function httpRequest(method, url, body, headers) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const options = {
-      hostname: u.hostname,
-      path: u.pathname + u.search,
-      method,
-      headers: { ...headers, 'Content-Length': body.length },
-    };
-    const req = request(options, (res) => {
-      let buf = '';
-      res.on('data', (chunk) => (buf += chunk));
-      res.on('end', () => resolve({ status: res.statusCode, body: buf }));
-    });
-    req.on('error', reject);
-    req.write(body);
-    req.end();
-  });
+async function httpRequest(method, url, body, headers) {
+  const res = await fetch(url, { method, body, headers: { 'JOB-TOKEN': TOKEN, ...headers } });
+  return { status: res.status, body: await res.text() };
+}
+
+// 200 → the response, 404 → null; anything else stops the job, so a doubt never publishes.
+async function exists(what, url) {
+  const res = await httpRequest('GET', url);
+  if (res.status === 200) return res;
+  if (res.status === 404) return null;
+  console.error(`Could not check for ${what} — HTTP ${res.status}`);
+  console.error(res.body.slice(0, 400));
+  process.exit(1);
+}
+
+if (await exists(`release ${TAG}`, `${PROJECT_URL}/releases/${TAG}`)) {
+  console.log(`Release ${TAG} already exists; nothing to publish.`);
+  process.exit(0);
+}
+const tag = await exists(`tag ${TAG}`, `${PROJECT_URL}/repository/tags/${TAG}`);
+if (tag && JSON.parse(tag.body).commit.id !== SHA) {
+  console.error(`Tag ${TAG} already exists on another commit; a release here would not match its source.`);
+  process.exit(1);
 }
 
 // This version's CHANGELOG title and body
@@ -62,7 +67,6 @@ const description = notes?.description ?? '';
 console.log(`Uploading ${FILENAME}...`);
 const fileBuffer = readFileSync('dist/index.html');
 const upload = await httpRequest('PUT', PKG_URL, fileBuffer, {
-  'JOB-TOKEN': TOKEN,
   'Content-Type': 'application/octet-stream',
 });
 if (upload.status !== 200 && upload.status !== 201) {
@@ -77,7 +81,6 @@ console.log(`Uploaded — HTTP ${upload.status}`);
 console.log(`Uploading ${INTEGRITY_FILENAME}...`);
 const integrityBuffer = readFileSync('dist/integrity.json');
 const integrityUpload = await httpRequest('PUT', INTEGRITY_URL, integrityBuffer, {
-  'JOB-TOKEN': TOKEN,
   'Content-Type': 'application/json',
 });
 if (integrityUpload.status !== 200 && integrityUpload.status !== 201) {
@@ -93,6 +96,8 @@ const releasePayload = Buffer.from(
   JSON.stringify({
     name: releaseName,
     tag_name: TAG,
+    tag_message: TAG,
+    ref: SHA,
     description,
     assets: {
       links: [
@@ -102,8 +107,7 @@ const releasePayload = Buffer.from(
     },
   }),
 );
-const release = await httpRequest('POST', `${API_V4}/projects/${PROJECT}/releases`, releasePayload, {
-  'JOB-TOKEN': TOKEN,
+const release = await httpRequest('POST', `${PROJECT_URL}/releases`, releasePayload, {
   'Content-Type': 'application/json',
 });
 if (release.status === 201) {

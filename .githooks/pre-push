@@ -1,10 +1,9 @@
 #!/bin/sh
-# Pre-push hook — builds, runs the full test suite (unit + component + e2e), and ensures
-# the current version tag exists and is pushed to the remote immediately.
+# Pre-push hook — builds and runs the test suite (unit + component + e2e node layer). It tags
+# and publishes nothing: main's CI pipeline creates the version tag and release (BUG-091).
 #
-# Reads stdin to detect tag-only pushes (recursive calls when the hook pushes the version
-# tag itself) and skips the build/test cycle in those cases. A delete-only push (removing a
-# remote branch) skips the whole hook.
+# Reads stdin: a push of tags only skips the build/test cycle, and a delete-only push (removing
+# a remote branch) skips the whole hook.
 #
 # The e2e BROWSER layer is deferred to CI (the GitLab runner runs the full 3×3 matrix —
 # chromium/firefox/webkit × desktop/mobile — with retry — on MR pipelines and on main; a
@@ -27,7 +26,7 @@ set -e
 push_input=$(cat)
 
 # A deleted ref pushes no code: when every pushed ref is a delete (local sha all zeros),
-# skip the gate and the tag step. Model: hub-live's .githooks/pre-push.
+# skip the gate. Model: hub-live's .githooks/pre-push.
 code_refs=0
 while read -r _ local_sha _ _; do
   case "$local_sha" in *[!0]*) code_refs=1 ;; esac
@@ -55,9 +54,9 @@ if [ "$branch_refs" -gt 0 ]; then
   echo "Linting for correctness (advisory during bake-in)..."
   npm run lint || echo "  correctness-lint findings above (advisory — not blocking yet)"
 
-  # Formatting — BLOCKING (BUG-080). It was advisory, but this hook tags the version commit and
-  # CI's `format` job blocks: a red `format` skips `reproducibility`, which `release` needs, so
-  # the tag got no GitLab Release (v1.62.2, v1.64.0). Fast (prettier --check, seconds).
+  # Formatting — BLOCKING (BUG-080). It was advisory, but CI's `format` job blocks: a red `format`
+  # skips the later stages, so the version gets no GitLab Release (v1.62.2, v1.64.0). Fast
+  # (prettier --check, seconds).
   # See docs/superpowers/plans/formatter-execution-plan-2026-09-15.md.
   echo "Checking formatting..."
   npm run format:check || { echo "  Formatting is not clean: run 'npm run format', commit, then push again (BUG-080)."; exit 1; }
@@ -75,15 +74,4 @@ if [ "$branch_refs" -gt 0 ]; then
   npm run test:e2e:node
 
   echo "Tests passed — push proceeding."
-fi
-
-VERSION=$(node -p "require('./package.json').version")
-TAG="v${VERSION}"
-if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
-  echo "Tag ${TAG} already exists."
-else
-  git tag -a "${TAG}" -m "${TAG}"
-  echo "Tag ${TAG} created."
-  git push origin "refs/tags/${TAG}"
-  echo "Tag ${TAG} pushed."
 fi

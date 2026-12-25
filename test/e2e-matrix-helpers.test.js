@@ -142,9 +142,8 @@ describe('e2e browser lanes retry flaky failures (CI)', () => {
 });
 
 // Each commit is tested once (CI audit 2026-10-20): the workflow block stops a branch pipeline
-// duplicating the MR pipeline, and release tags run only test + reproducibility + release. Which
-// pipelines GitLab creates is runtime behaviour the local harness cannot represent, so this
-// config guard is its durable substitute (harness-fidelity rule).
+// duplicating the MR pipeline. Which pipelines GitLab creates is runtime behaviour the local
+// harness cannot represent, so this config guard is its durable substitute (harness-fidelity rule).
 describe('each commit is tested once (CI)', () => {
   const ciText = async () => {
     const { readFileSync } = await import('node:fs');
@@ -155,32 +154,34 @@ describe('each commit is tested once (CI)', () => {
     const block = section(await ciText(), 'workflow:');
     assert.match(block, /\$CI_PIPELINE_SOURCE == "merge_request_event"/);
     assert.match(block, /\$CI_COMMIT_BRANCH && \$CI_OPEN_MERGE_REQUESTS\s*\n\s*when: never/);
-    for (const rule of ['$CI_COMMIT_TAG', '$CI_PIPELINE_SOURCE == "schedule"']) {
-      assert.ok(block.includes(rule), `workflow rules must still allow ${rule} pipelines`);
-    }
+    assert.ok(block.includes('$CI_PIPELINE_SOURCE == "schedule"'), 'workflow rules must still allow schedules');
+  });
+});
+
+// BUG-091: a pushed `v*` tag published a release from any branch. Only main's own pipeline may
+// publish now, after every blocking job in it passed.
+describe('a release is published only from main (BUG-091)', () => {
+  const ciText = async () => {
+    const { readFileSync } = await import('node:fs');
+    return readFileSync(new URL('../.gitlab-ci.yml', import.meta.url), 'utf8');
+  };
+
+  test('a pushed tag starts no pipeline', async () => {
+    const ci = (await ciText()).replace(/#.*$/gm, '');
+    assert.ok(!ci.includes('CI_COMMIT_TAG'), 'no workflow or job rule may match a tag');
   });
 
-  test('release tags skip every job the release does not need', async () => {
+  test('the release job has one rule: a push to the default branch', async () => {
+    const block = section(await ciText(), 'release:');
+    const rules = block.match(/- if: .*/g);
+    assert.deepEqual(rules, ['- if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH']);
+    assert.ok(!/when:|allow_failure/.test(block), block);
+  });
+
+  test('the release job waits for every earlier stage', async () => {
     const ci = await ciText();
-    for (const job of [
-      'deadcode:',
-      'lint:',
-      'format:',
-      'audit:',
-      'complexity:',
-      '.e2e-base:',
-      '.e2e-browser-base:',
-      'e2e-browser-branch:',
-    ]) {
-      assert.match(
-        section(ci, job),
-        /rules:\s*\n\s*- if: \$CI_COMMIT_TAG\s*\n\s*when: never/,
-        `${job} must skip tag pipelines (first rule)`,
-      );
-    }
-    for (const job of ['test:', 'reproducibility:']) {
-      assert.ok(!section(ci, job).includes('CI_COMMIT_TAG'), `${job} must still run on release tags`);
-    }
+    assert.ok(!/^ {2}needs:/m.test(section(ci, 'release:')), '`needs` would skip the browser lanes');
+    assert.match(section(ci, 'stages:'), /- release\s*$/, 'release is the last stage');
   });
 });
 
