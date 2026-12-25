@@ -172,13 +172,30 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
           <div class="modal-body">
             {isAll ? (
               <>
+                <dl class="delete-scope">
+                  <dt>Bucket</dt>
+                  <dd>
+                    <strong>{bucket}</strong>
+                  </dd>
+                  <dt>In</dt>
+                  <dd>
+                    {prefix ? (
+                      <>
+                        <code>{prefix}</code> and its subfolders
+                      </>
+                    ) : (
+                      'The whole bucket'
+                    )}
+                  </dd>
+                </dl>
                 <p class="modal-caveat">
-                  This will permanently delete {isTruncated ? `${n}+ ` : `all ${n} `}hidden version{n !== 1 ? 's' : ''}
-                  {isTruncated ? ', including any not yet loaded,' : ''}.
+                  This permanently deletes every old version and all deleted files here: {n}
+                  {isTruncated ? ' listed so far, plus any not loaded yet' : ` item${n !== 1 ? 's' : ''}`}. It can’t be
+                  undone.
                 </p>
                 <p class="modal-caveat">
-                  Any delete markers in this set will also be removed, which will undelete those files — their previous
-                  versions will reappear in the listing.
+                  Deleted files are gone for good; they do not come back. To bring one back, cancel and use its own
+                  Undelete button first. The current version of every other file stays.
                 </p>
                 {provider === 'wasabi' && (
                   <p class="modal-caveat">

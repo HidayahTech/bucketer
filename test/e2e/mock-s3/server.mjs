@@ -60,6 +60,7 @@ function readBody(req) {
 export function createMockS3(opts = {}) {
   const baseHost = opts.host ?? '127.0.0.1';
   const bootLatencyMs = opts.latencyMs ?? 0;
+  let versionPageSize = 1000; // ListObjectVersions page cap; configure({ versionPageSize }) lowers it
   let latencyMs = bootLatencyMs; // runtime-settable via configure({ latencyMs }) so a
   // matched pair (0 ms vs slow) can share one boot
   const buckets = new Map(); // name -> { versioning, objects: Map<key, Version[]>, uploads: Map<id,…> }
@@ -88,6 +89,9 @@ export function createMockS3(opts = {}) {
     // which would make "no root-level List ever happened" an unwritable assertion.
     const q = new URL(req.url, 'http://mock').searchParams;
     const isList = req.method === 'GET' && q.get('list-type') === '2';
+    // Same reason for ListObjectVersions (BUG-088): "every page asked for the folder" has to be
+    // readable from the requests, not inferred from the answers.
+    const isVersionList = req.method === 'GET' && q.has('versions');
     requestEntries.push({
       method: req.method,
       path: req.url.split('?')[0],
@@ -96,6 +100,9 @@ export function createMockS3(opts = {}) {
       isNavGet,
       isList,
       listPrefix: isList ? q.get('prefix') || '' : null,
+      isVersionList,
+      versionListPrefix: isVersionList ? q.get('prefix') || '' : null,
+      versionListKeyMarker: isVersionList ? q.get('key-marker') || '' : null,
     });
     if (requestEntries.length > REQUEST_LOG_CAP) requestEntries.shift();
   }
@@ -133,6 +140,7 @@ export function createMockS3(opts = {}) {
     faults = [];
     cors = DEFAULT_CORS();
     latencyMs = bootLatencyMs;
+    versionPageSize = 1000;
     scopePrefix = null;
     corsOnErrors = true;
     requestLog.reset();
@@ -141,6 +149,7 @@ export function createMockS3(opts = {}) {
     if (cfg.cors) cors = { ...DEFAULT_CORS(), ...cfg.cors };
     if (cfg.faults) faults = cfg.faults;
     if (typeof cfg.latencyMs === 'number') latencyMs = cfg.latencyMs;
+    if (typeof cfg.versionPageSize === 'number') versionPageSize = cfg.versionPageSize;
     if (cfg.bucket && typeof cfg.versioning === 'boolean') bkt(cfg.bucket).versioning = cfg.versioning;
     if ('scopePrefix' in cfg) scopePrefix = cfg.scopePrefix || null;
     if (typeof cfg.corsOnErrors === 'boolean') corsOnErrors = cfg.corsOnErrors;
@@ -386,25 +395,47 @@ export function createMockS3(opts = {}) {
   function listVersions(req, res, b, q) {
     if (scopePrefix && !(q.get('prefix') || '').startsWith(scopePrefix)) return denyScope(req, res);
     const prefix = q.get('prefix') || '';
-    const versions = [],
-      markers = [];
-    for (const [k, vs] of b.objects) {
+    const keyMarker = q.get('key-marker') || '';
+    const versionIdMarker = q.get('version-id-marker') || '';
+    const maxKeys = Math.min(parseInt(q.get('max-keys') || '1000', 10), versionPageSize);
+
+    // S3 order: keys ascending, newest version first within a key. Like real S3, a page knows
+    // nothing of the request before it: a follow-up without `prefix` lists the whole bucket
+    // after the marker (BUG-088).
+    const entries = [];
+    for (const k of [...b.objects.keys()].sort()) {
       if (!k.startsWith(prefix)) continue;
-      vs.forEach((v, i) => {
-        const isLatest = i === vs.length - 1;
-        const entry = `<Key>${xmlEsc(k)}</Key><VersionId>${v.versionId || 'null'}</VersionId><IsLatest>${isLatest}</IsLatest><LastModified>${v.lastModified}</LastModified>`;
-        if (v.deleteMarker) markers.push(`<DeleteMarker>${entry}</DeleteMarker>`);
-        else
-          versions.push(
-            `<Version>${entry}<ETag>${xmlEsc(v.etag)}</ETag><Size>${v.body.length}</Size><StorageClass>${xmlEsc(v.storageClass || 'STANDARD')}</StorageClass></Version>`,
-          );
-      });
+      const vs = b.objects.get(k);
+      for (let i = vs.length - 1; i >= 0; i--) {
+        entries.push({ key: k, id: vs[i].versionId || 'null', v: vs[i], isLatest: i === vs.length - 1 });
+      }
     }
+    let start = 0;
+    if (keyMarker) {
+      const at = versionIdMarker ? entries.findIndex((e) => e.key === keyMarker && e.id === versionIdMarker) : -1;
+      const after = entries.findIndex((e) => e.key > keyMarker);
+      start = at !== -1 ? at + 1 : after !== -1 ? after : entries.length;
+    }
+    const page = entries.slice(start, start + maxKeys);
+    const truncated = start + maxKeys < entries.length;
+    const last = page[page.length - 1];
+    const next = truncated
+      ? `<NextKeyMarker>${xmlEsc(last.key)}</NextKeyMarker><NextVersionIdMarker>${xmlEsc(last.id)}</NextVersionIdMarker>`
+      : '';
+
+    const entryXml = page
+      .map(({ key, id, v, isLatest }) => {
+        const entry = `<Key>${xmlEsc(key)}</Key><VersionId>${id}</VersionId><IsLatest>${isLatest}</IsLatest><LastModified>${v.lastModified}</LastModified>`;
+        return v.deleteMarker
+          ? `<DeleteMarker>${entry}</DeleteMarker>`
+          : `<Version>${entry}<ETag>${xmlEsc(v.etag)}</ETag><Size>${v.body.length}</Size><StorageClass>${xmlEsc(v.storageClass || 'STANDARD')}</StorageClass></Version>`;
+      })
+      .join('');
     sendXml(
       req,
       res,
       200,
-      `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>bucket</Name><Prefix>${xmlEsc(prefix)}</Prefix><IsTruncated>false</IsTruncated>${versions.join('')}${markers.join('')}</ListVersionsResult>`,
+      `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>bucket</Name><Prefix>${xmlEsc(prefix)}</Prefix><MaxKeys>${maxKeys}</MaxKeys><IsTruncated>${truncated}</IsTruncated>${next}${entryXml}</ListVersionsResult>`,
     );
   }
 
@@ -577,6 +608,13 @@ export function createMockS3(opts = {}) {
     res.end(bodyOut);
   }
 
+  // Permanently remove one version (or delete marker) of a key; the version below it becomes current.
+  function removeVersion(b, key, versionId) {
+    const left = (b.objects.get(key) || []).filter((v) => (v.versionId || 'null') !== versionId);
+    if (left.length) b.objects.set(key, left);
+    else b.objects.delete(key);
+  }
+
   function deleteObject(req, res, b, key, q) {
     if (!inScope(key)) return denyScope(req, res);
     const f = matchFault('DeleteObject', 'DELETE', key);
@@ -591,9 +629,7 @@ export function createMockS3(opts = {}) {
       return res.end();
     }
     if (versionId && vs) {
-      const left = vs.filter((v) => v.versionId !== versionId);
-      if (left.length) b.objects.set(key, left);
-      else b.objects.delete(key);
+      removeVersion(b, key, versionId);
     } else {
       b.objects.delete(key);
     }
@@ -608,13 +644,16 @@ export function createMockS3(opts = {}) {
     // below, which becomes a per-key <Error> entry inside a 200 response (a partial failure).
     const reqFault = matchFault('DeleteObjects', 'POST');
     if (reqFault) return sendError(req, res, reqFault.status, reqFault.code, reqFault.message);
-    const keys = [...body.matchAll(/<Key>([\s\S]*?)<\/Key>/g)].map((m) => m[1]);
+    const keys = [...body.matchAll(/<Object>([\s\S]*?)<\/Object>/g)].map((m) => ({
+      k: /<Key>([\s\S]*?)<\/Key>/.exec(m[1])[1],
+      versionId: /<VersionId>([\s\S]*?)<\/VersionId>/.exec(m[1])?.[1],
+    }));
     if (keys.length > 1000)
       return sendError(req, res, 400, 'MalformedXML', 'The batch delete request contained more than 1000 keys');
     const quiet = /<Quiet>true<\/Quiet>/.test(body);
     const deleted = [],
       errors = [];
-    for (const k of keys) {
+    for (const { k, versionId } of keys) {
       const key = k.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
       if (!inScope(key)) {
         errors.push(
@@ -631,7 +670,9 @@ export function createMockS3(opts = {}) {
       }
       // On a versioned bucket a batch delete (no per-key VersionId) creates a delete marker, same as
       // a single DeleteObject — the current version is hidden but retained (so it can be undeleted).
-      if (b.versioning) putVersion(b, key, { versionId: newId(), deleteMarker: true, lastModified: nowISO() });
+      // With a VersionId it permanently removes that version, on any bucket.
+      if (versionId) removeVersion(b, key, versionId);
+      else if (b.versioning) putVersion(b, key, { versionId: newId(), deleteMarker: true, lastModified: nowISO() });
       else b.objects.delete(key);
       if (!quiet) deleted.push(`<Deleted><Key>${xmlEsc(key)}</Key></Deleted>`);
     }

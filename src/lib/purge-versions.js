@@ -62,7 +62,9 @@ export async function purgeAllVersions(
     const resp = await client.send(
       new ListObjectVersionsCommand({
         Bucket: bucket,
-        Prefix: km ? undefined : prefix || undefined, // prefix only on the first additional page
+        // On EVERY page: S3 does not carry the prefix over from the page before, so a request
+        // without it lists the rest of the bucket, and this function deletes what it lists (BUG-088).
+        Prefix: prefix || undefined,
         KeyMarker: km || undefined,
         VersionIdMarker: vim || undefined,
       }),
@@ -72,6 +74,9 @@ export async function purgeAllVersions(
     km = resp.NextKeyMarker || null;
     vim = resp.NextVersionIdMarker || null;
   }
+
+  // Second guard: whatever a listing returned, never delete outside the folder (BUG-088).
+  all = all.filter((r) => r.key.startsWith(prefix || ''));
 
   // Batch-delete in chunks of 1000. Continue through every batch even if some fail —
   // accumulate errors so the user sees an aggregate count rather than losing remaining

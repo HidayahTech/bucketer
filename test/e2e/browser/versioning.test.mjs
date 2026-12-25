@@ -3,7 +3,12 @@
 // the marker via the panel undeletes the file. Asserts real ListObjectVersions / ListObjectsV2 state.
 import { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { ListObjectsV2Command, ListObjectVersionsCommand } from '@aws-sdk/client-s3';
+import {
+  PutObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  ListObjectVersionsCommand,
+} from '@aws-sdk/client-s3';
 import {
   scaleTimeout,
   startMock,
@@ -80,6 +85,66 @@ describe('versioning — delete marker then undelete', () => {
       while (!(await liveKeys()).includes('v.txt') && Date.now() < deadline) await page.waitForTimeout(150);
       assert.ok((await liveKeys()).includes('v.txt'), 'removing the delete marker undeletes the file');
       assert.equal(await markerCount(), 0, 'the delete marker was removed');
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+// BUG-088: Purge all in a folder with more than one page of versions dropped the folder from the
+// follow-up listing and permanently deleted versions and delete markers in the rest of the bucket.
+describe('versioning — Purge all stays inside the open folder', () => {
+  const put = (Key, text) => ctx.client.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body: Buffer.from(text) }));
+  // { 'key': [ids of old versions and delete markers] } for the whole bucket.
+  async function hidden() {
+    const r = await ctx.client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));
+    return [...(r.Versions || []).filter((v) => !v.IsLatest), ...(r.DeleteMarkers || [])]
+      .map((v) => `${v.Key} ${v.VersionId}`)
+      .sort();
+  }
+
+  e2eTest('every page asks for the folder, and nothing outside it is deleted', async () => {
+    ctx.mock.reset();
+    ctx.mock.configure({ bucket: BUCKET, versioning: true });
+    // Keys before, beside and after the folder, each with an old version; one deleted file outside.
+    for (const key of ['a/1.txt', 'm/1.txt', 'm/2.txt', 'm/3.txt', 'm-other/1.txt', 'z/1.txt', 'z/gone.txt']) {
+      await put(key, 'old');
+      await put(key, 'new');
+    }
+    await ctx.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'z/gone.txt' }));
+    await ctx.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'm/3.txt' })); // purged with its content
+    const before = await hidden();
+    const live = await liveKeys();
+    // m/1 and m/2 hide one old version each; deleted m/3 hides two versions and its marker.
+    assert.equal(before.filter((e) => e.startsWith('m/')).length, 5, 'the folder starts with 5 hidden entries');
+    ctx.mock.configure({ versionPageSize: 2 });
+
+    const context = await newE2EContext(browser);
+    const page = await newE2EPage(context);
+    try {
+      await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+      await connectApp(page, ctx.browserEndpoint);
+      await page.locator('[data-testid="folder-row:m"] .file-dir').click();
+      await page.locator('[data-testid="file-row:1.txt"]').waitFor({ timeout: scaleTimeout(10000) });
+
+      ctx.mock.requestLog.reset();
+      await page.locator('.bucket-tools-btn').click();
+      await page.locator('.bucket-tools-menu button:has-text("Hidden versions")').click();
+      await page.locator('.hidden-versions-header button:has-text("Purge all")').click();
+      await page.locator('.modal-actions button:has-text("Purge all")').click();
+      await page.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+
+      const lists = ctx.mock.requestLog.list().filter((r) => r.isVersionList);
+      assert.ok(lists.length > 1, `the purge needed more than one page (saw ${lists.length})`);
+      assert.deepEqual([...new Set(lists.map((r) => r.versionListPrefix))], ['m/'], 'every page asks for the folder');
+
+      ctx.mock.configure({ versionPageSize: 1000 });
+      assert.deepEqual(
+        await hidden(),
+        before.filter((e) => !e.startsWith('m/')),
+        'the folder is purged and everything outside it is still there',
+      );
+      assert.deepEqual(await liveKeys(), live, 'no current file changed and no deleted file came back');
     } finally {
       await context.close();
     }

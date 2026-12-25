@@ -1,9 +1,25 @@
 // Copyright (C) 2026 HidayahTech, LLC
 // @generated — do not edit directly. Source of truth: CHANGELOG.md (parsed by build.mjs).
 
-export const CURRENT_VERSION = '1.70.2';
+export const CURRENT_VERSION = '1.70.3';
 
 export const CHANGELOG = [
+  {
+    "version": "1.70.3",
+    "date": "2026-12-25",
+    "title": "\"Purge all\" in a folder no longer deletes old versions elsewhere in the bucket",
+    "changes": [
+      {
+        "para": "Please update before using \"Purge all\" again. In the Hidden versions panel, \"Purge all\" used inside a folder could permanently delete old versions and deleted files outside that folder. It happened when the folder, with everything under it, held more than one page of versions (1,000 on most providers, current files included) and you had not first loaded them all. Bucketer asked for the first page of that folder, but asked for the following pages without naming the folder, so it was given, and deleted, the old versions of everything that comes after that folder in the bucket's alphabetical order. Files you could still see kept their current version. A file you had deleted, but could still have brought back, was removed for good. Every release from v1.16.0 (8 June 2026) to v1.70.2 did this."
+      },
+      {
+        "para": "Every page now names the folder, and as a second check Bucketer leaves alone anything outside the folder, whatever the storage provider answers. This update cannot bring back what was already deleted: if you used \"Purge all\" inside a large folder, check the rest of that bucket against any other copy you have. Not affected: buckets without old versions, Cloudflare R2, \"Purge all\" at the top of the bucket (where the whole bucket is what you asked for), and keys limited to that folder, which the provider refuses to let list anything else (BUG-088)."
+      },
+      {
+        "para": "The \"Purge all\" confirmation said the opposite of what happens to deleted files. It said purging \"will undelete\" them and that they would reappear in the listing. In fact \"Purge all\" deletes them for good, together with every old version, in any folder and at the top of the bucket. The confirmation now names the bucket and the folder, says that old versions and deleted files are permanently deleted and that this can't be undone, and points to a file's own Undelete button for bringing it back (BUG-089)."
+      }
+    ]
+  },
   {
     "version": "1.70.2",
     "date": "2026-12-05",
@@ -91,16 +107,6 @@ export const CHANGELOG = [
     "changes": [
       {
         "para": "On a phone, ticking the first file inserted the selection bar above the file list and pushed every row about 122 px down the page, so a quick second tap could tick a different file than the one you aimed at, just before a Delete or Move. On phones the selection bar now sits at the bottom of the screen and nothing moves when it appears. The list leaves room under its last row so nothing hides behind the bar, and a row you tab or scroll to stays above it (that last part needs Firefox 121 or newer; other current browsers have it). On wider screens the bar stays above the list (BUG-082)."
-      }
-    ]
-  },
-  {
-    "version": "1.67.0",
-    "date": "2026-10-17",
-    "title": "The bucket is the page: one Upload button, one Activity line",
-    "changes": [
-      {
-        "para": "The first half of the layout regroup picked in the 2026-10-16 design review (\"layout A\"). The bucket is the title: the page now opens with the bucket's name as its heading, followed by the folder you are in (my-bucket / photos), and a line under it names the provider, the end of your key ID, the storage address and the base folder. The bucket chip in the header (new in v1.66.0) is gone, so the name no longer shows twice. Upload ▾: the always-open \"Destination folder\" form and its Choose files / Choose folder buttons pushed the file list a third of the way down the page. One Upload button now leads the file toolbar, with \"Upload files…\" and \"Upload a folder…\", and dragging files anywhere onto the window still works. A single line under the toolbar says where uploads and drops will land, and \"Change folder\" still lets you type any path, including one that doesn't exist yet. Activity: uploads, moves, deletes and ZIP downloads used to stack as cards above the file list, which jumped down the page each time one finished. They now sit behind one Activity line that says what is running (\"Uploading holiday.jpg · 40 %\", \"All done · 3 finished\"), with a badge for work in progress and another for anything that needs attention. It is closed by default, so the list stays put, and it stays open on this device if you leave it open. Everything inside works as before. Bucket tools ▾: Find duplicates, Incomplete uploads and Hidden versions now live in one menu in the header, not as separate buttons. The toolbar reads Upload ▾ · New folder · Download · Refresh, with the filter on the right, or on a row of its own on phones. Next: menus on each row, a selection bar that stays in view, and clearer delete confirmations."
       }
     ]
   }

@@ -116,3 +116,47 @@ describe('HiddenVersions — requestKey', () => {
     cleanup();
   });
 });
+
+// BUG-089: the dialog said purging "will undelete" deleted files. It destroys them: the marker and
+// every version under it go. The words must name the place, what goes, and that it is final.
+describe('HiddenVersions — what the Purge all dialog says', () => {
+  const page = (IsTruncated) => ({
+    Versions: [{ Key: 'docs/a.txt', VersionId: 'v1', IsLatest: false, Size: 1 }],
+    DeleteMarkers: [{ Key: 'docs/gone.txt', VersionId: 'm1', IsLatest: true }],
+    IsTruncated,
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  async function dialogText(prefix, IsTruncated = false) {
+    const client = listMockClient(page(IsTruncated));
+    const { cleanup } = mount(h(HiddenVersions, { ...BASE_PROPS, prefix, provider: 'b2', client, requestKey: 1 }));
+    await tick();
+    const button = [...document.querySelectorAll('.hidden-versions-header button')].find((b) =>
+      b.textContent.startsWith('Purge all'),
+    );
+    button.click();
+    await tick();
+    const text = document.querySelector('.modal-body').textContent.replace(/\s+/g, ' ');
+    cleanup();
+    return text;
+  }
+
+  test('says deleted files are gone for good, never that they come back', async () => {
+    const text = await dialogText('docs/');
+    assert.doesNotMatch(text, /will undelete|reappear/i);
+    assert.match(text, /deleted files.*permanently|permanently.*deleted files/i);
+    assert.match(text, /can.t be undone/i);
+    assert.match(text, /current version/i);
+  });
+
+  test('names the bucket and the folder, and says when more than the loaded rows go', async () => {
+    const text = await dialogText('docs/', true);
+    assert.ok(text.includes('test-bucket'), text);
+    assert.ok(text.includes('docs/'), text);
+    assert.match(text, /subfolders/);
+    assert.match(text, /not loaded yet/);
+  });
+
+  test('at the top of the bucket it says the whole bucket', async () => {
+    assert.match(await dialogText(''), /whole bucket/i);
+  });
+});

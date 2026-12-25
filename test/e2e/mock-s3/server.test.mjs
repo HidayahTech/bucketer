@@ -394,6 +394,72 @@ describe('mock S3 — versioning', () => {
     assert.equal((versions.Versions || []).length, 2, 'both versions retained');
     assert.equal((versions.DeleteMarkers || []).length, 1, 'a delete marker exists');
   });
+
+  // Real S3 pages ListObjectVersions, and each page stands alone: a follow-up request that
+  // leaves out the prefix lists the whole bucket after the marker (BUG-088).
+  test('ListObjectVersions pages by key and version marker, and does not remember the prefix', async () => {
+    mock.configure({ bucket: BUCKET, versioning: true, versionPageSize: 2 });
+    for (const Key of ['a/1', 'b/1'])
+      for (const text of ['one', 'two', 'three'])
+        await client.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body: body(text) }));
+
+    const first = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET, Prefix: 'a/' }));
+    assert.equal(first.IsTruncated, true);
+    assert.deepEqual(
+      first.Versions.map((v) => [v.Key, v.IsLatest]),
+      [
+        ['a/1', true],
+        ['a/1', false],
+      ],
+      'newest version first',
+    );
+    const markers = { KeyMarker: first.NextKeyMarker, VersionIdMarker: first.NextVersionIdMarker };
+
+    const inFolder = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET, Prefix: 'a/', ...markers }));
+    assert.deepEqual(
+      inFolder.Versions.map((v) => v.Key),
+      ['a/1'],
+    );
+    assert.equal(inFolder.IsTruncated, false);
+
+    const noPrefix = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET, ...markers }));
+    assert.deepEqual(
+      noPrefix.Versions.map((v) => v.Key),
+      ['a/1', 'b/1'],
+      'without the prefix the listing runs on into the rest of the bucket',
+    );
+    assert.deepEqual(
+      mock.requestLog
+        .list()
+        .filter((r) => r.isVersionList)
+        .map((r) => [r.versionListPrefix, r.versionListKeyMarker]),
+      [
+        ['a/', ''],
+        ['a/', 'a/1'],
+        ['', 'a/1'],
+      ],
+    );
+  });
+
+  test('DeleteObjects with a VersionId permanently removes only that version', async () => {
+    mock.configure({ bucket: BUCKET, versioning: true });
+    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key: 'v', Body: body('one') }));
+    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key: 'v', Body: body('two') }));
+    const before = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));
+    const old = before.Versions.find((v) => !v.IsLatest);
+    await client.send(
+      new DeleteObjectsCommand({
+        Bucket: BUCKET,
+        Delete: { Objects: [{ Key: 'v', VersionId: old.VersionId }], Quiet: true },
+      }),
+    );
+    const after = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));
+    assert.deepEqual(
+      after.Versions.map((v) => v.VersionId),
+      before.Versions.filter((v) => v.IsLatest).map((v) => v.VersionId),
+    );
+    assert.equal((after.DeleteMarkers || []).length, 0, 'no delete marker is added');
+  });
 });
 
 // ── Range and conditional support ────────────────────────────────────────────────

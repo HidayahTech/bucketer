@@ -10,10 +10,13 @@ function makeRow(key, versionId, type = 'old-version') {
 function makeMockClient({ pages = [], deleteErrors = [] } = {}) {
   let pageIndex = 0;
   const deletedBatches = [];
+  const listRequests = [];
   return {
     deletedBatches,
+    listRequests,
     send: async (cmd) => {
       if (cmd instanceof ListObjectVersionsCommand) {
+        listRequests.push(cmd.input);
         const page = pages[pageIndex++] ?? { Versions: [], DeleteMarkers: [], IsTruncated: false };
         return page;
       }
@@ -49,11 +52,11 @@ describe('purgeAllVersions', () => {
   });
 
   test('fetches remaining pages before deleting when isTruncated', async () => {
-    const initialRows = [makeRow('a.txt', 'v1')];
+    const initialRows = [makeRow('docs/a.txt', 'v1')];
     const client = makeMockClient({
       pages: [
         {
-          Versions: [{ Key: 'b.txt', VersionId: 'v2', IsLatest: false, Size: 0, LastModified: new Date() }],
+          Versions: [{ Key: 'docs/b.txt', VersionId: 'v2', IsLatest: false, Size: 0, LastModified: new Date() }],
           DeleteMarkers: [],
           IsTruncated: false,
           NextKeyMarker: null,
@@ -66,7 +69,7 @@ describe('purgeAllVersions', () => {
       bucket: 'my-bucket',
       prefix: 'docs/',
       initialRows,
-      nextKeyMarker: 'a.txt',
+      nextKeyMarker: 'docs/a.txt',
       nextVersionIdMarker: 'v1',
       isTruncated: true,
     });
@@ -74,7 +77,61 @@ describe('purgeAllVersions', () => {
     assert.deepEqual(errors, []);
     assert.equal(client.deletedBatches.length, 1);
     assert.equal(client.deletedBatches[0].length, 2);
-    assert.deepEqual(client.deletedBatches[0].map((o) => o.Key).sort(), ['a.txt', 'b.txt']);
+    assert.deepEqual(client.deletedBatches[0].map((o) => o.Key).sort(), ['docs/a.txt', 'docs/b.txt']);
+  });
+
+  // BUG-088: S3 does not carry the prefix over from the page before. A follow-up request without
+  // it lists, and the purge then deleted, everything in the bucket after the marker.
+  test('every follow-up listing asks for the folder, with the markers of the page before', async () => {
+    const page = (key, versionId, more) => ({
+      Versions: [{ Key: key, VersionId: versionId, IsLatest: false }],
+      IsTruncated: more,
+      ...(more ? { NextKeyMarker: key, NextVersionIdMarker: versionId } : {}),
+    });
+    const client = makeMockClient({ pages: [page('docs/b.txt', 'v2', true), page('docs/c.txt', 'v3', false)] });
+
+    await purgeAllVersions(client, {
+      bucket: 'my-bucket',
+      prefix: 'docs/',
+      initialRows: [makeRow('docs/a.txt', 'v1')],
+      nextKeyMarker: 'docs/a.txt',
+      nextVersionIdMarker: 'v1',
+      isTruncated: true,
+    });
+
+    assert.deepEqual(client.listRequests, [
+      { Bucket: 'my-bucket', Prefix: 'docs/', KeyMarker: 'docs/a.txt', VersionIdMarker: 'v1' },
+      { Bucket: 'my-bucket', Prefix: 'docs/', KeyMarker: 'docs/b.txt', VersionIdMarker: 'v2' },
+    ]);
+  });
+
+  test('never deletes a version from outside the folder, even when the listing returns one', async () => {
+    const client = makeMockClient({
+      pages: [
+        {
+          Versions: [
+            { Key: 'docs/b.txt', VersionId: 'v2', IsLatest: false },
+            { Key: 'docs-old/x.txt', VersionId: 'v3', IsLatest: false },
+          ],
+          DeleteMarkers: [{ Key: 'z/deleted.txt', VersionId: 'v4', IsLatest: true }],
+          IsTruncated: false,
+        },
+      ],
+    });
+
+    await purgeAllVersions(client, {
+      bucket: 'my-bucket',
+      prefix: 'docs/',
+      initialRows: [makeRow('docs/a.txt', 'v1')],
+      nextKeyMarker: 'docs/a.txt',
+      nextVersionIdMarker: 'v1',
+      isTruncated: true,
+    });
+
+    assert.deepEqual(client.deletedBatches.flat(), [
+      { Key: 'docs/a.txt', VersionId: 'v1' },
+      { Key: 'docs/b.txt', VersionId: 'v2' },
+    ]);
   });
 
   test('batches in chunks of 1000', async () => {
