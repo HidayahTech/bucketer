@@ -38,6 +38,55 @@ function makeMockClient({ pages = [{}], deleteErrors = [] } = {}) {
     },
   };
 }
+
+// A bucket with state: entries are 'key versionId', newest first within a key; an id "marker" is a
+// delete marker. Lists `pageSize` entries at a time like S3, where a marker that is gone is refused.
+function makeBucket(entries, { pageSize }) {
+  let state = entries.map((e) => ({ Key: e.split(' ')[0], VersionId: e.split(' ')[1] }));
+  const id = (e) => `${e.Key} ${e.VersionId}`;
+  const bucket = {
+    lists: [],
+    batches: [],
+    beforeList: () => {},
+    beforeDelete: () => {},
+    remove: (entry) => (state = state.filter((e) => id(e) !== entry)),
+    left: () => state.map(id).sort(),
+    send: async (cmd) => {
+      if (cmd instanceof DeleteObjectsCommand) {
+        const ids = cmd.input.Delete.Objects.map(id);
+        bucket.batches.push(ids);
+        bucket.beforeDelete(bucket.batches.length);
+        ids.forEach(bucket.remove);
+        return {};
+      }
+      const { Prefix = '', KeyMarker, VersionIdMarker } = cmd.input;
+      bucket.lists.push(cmd.input);
+      assert.ok(bucket.lists.length < 100, 'the purge lists without end');
+      bucket.beforeList(bucket.lists.length);
+      const all = state
+        .map((e) => ({ ...e, IsLatest: state.find((x) => x.Key === e.Key) === e }))
+        .sort((a, b) => (a.Key === b.Key ? 0 : a.Key < b.Key ? -1 : 1))
+        .filter((e) => e.Key.startsWith(Prefix));
+      let start = 0;
+      if (VersionIdMarker) {
+        start = all.findIndex((e) => id(e) === `${KeyMarker} ${VersionIdMarker}`) + 1;
+        assert.ok(start > 0, `the version marker ${KeyMarker} ${VersionIdMarker} was deleted`);
+      } else if (KeyMarker) {
+        start = all.filter((e) => e.Key <= KeyMarker).length;
+      }
+      const page = all.slice(start, start + pageSize);
+      const IsTruncated = start + pageSize < all.length;
+      return {
+        Versions: page.filter((e) => e.VersionId !== 'marker'),
+        DeleteMarkers: page.filter((e) => e.VersionId === 'marker'),
+        IsTruncated,
+        ...(IsTruncated ? { NextKeyMarker: page.at(-1).Key, NextVersionIdMarker: page.at(-1).VersionId } : {}),
+      };
+    },
+  };
+  return bucket;
+}
+
 const purge = (client, prefix, shown) => purgeAllVersions(client, { bucket: 'my-bucket', prefix, loaded: shown });
 
 describe('purgeAllVersions', () => {
@@ -48,7 +97,7 @@ describe('purgeAllVersions', () => {
 
     const result = await purge(client, '', loaded([a, gone]));
 
-    assert.deepEqual(result, { total: 2, errors: [], changedKeys: [] });
+    assert.deepEqual(result, { total: 2, errors: [], changedKeys: [], listError: null });
     assert.deepEqual(client.deletedBatches, [
       [
         { Key: 'a.txt', VersionId: 'v1' },
@@ -59,28 +108,16 @@ describe('purgeAllVersions', () => {
 
   // BUG-088: S3 does not carry the prefix over from the page before. A follow-up request without
   // it lists, and the purge then deleted, everything in the bucket after the marker.
-  test('every listing asks for the folder, from its first page, with the markers of the page before', async () => {
-    const page = (key, versionId, more) => ({
-      Versions: [old(key, versionId)],
-      IsTruncated: more,
-      ...(more ? { NextKeyMarker: key, NextVersionIdMarker: versionId } : {}),
-    });
-    const client = makeMockClient({
-      pages: [page('docs/a.txt', 'v1', true), page('docs/b.txt', 'v2', true), page('docs/c.txt', 'v3', false)],
-    });
+  test('every listing asks for the folder, and nothing outside it is deleted', async () => {
+    const inside = ['a', 'b', 'c', 'd', 'e'].flatMap((n) => [`docs/${n}.txt new`, `docs/${n}.txt old`]);
+    const outside = ['a.txt new', 'a.txt old', 'docs-old/x.txt new', 'docs-old/x.txt old', 'z.txt marker', 'z.txt v1'];
+    const client = makeBucket([...inside, ...outside], { pageSize: 3 });
+    const result = await purge(client, 'docs/', loaded([], { isTruncated: true, nextKeyMarker: 'docs/' }));
 
-    const shown = loaded([old('docs/a.txt', 'v1')], { isTruncated: true, nextKeyMarker: 'docs/a.txt' });
-    const result = await purge(client, 'docs/', shown);
-
-    const Bucket = 'my-bucket';
-    const Prefix = 'docs/';
-    assert.deepEqual(client.listRequests, [
-      { Bucket, Prefix, KeyMarker: undefined, VersionIdMarker: undefined },
-      { Bucket, Prefix, KeyMarker: 'docs/a.txt', VersionIdMarker: 'v1' },
-      { Bucket, Prefix, KeyMarker: 'docs/b.txt', VersionIdMarker: 'v2' },
-    ]);
-    assert.deepEqual(client.deleted(), ['docs/a.txt v1', 'docs/b.txt v2', 'docs/c.txt v3']);
-    assert.deepEqual(result.changedKeys, [], 'pages the panel had not loaded are not "changed"');
+    assert.ok(client.lists.length > 2, 'more than one page');
+    assert.deepEqual([...new Set(client.lists.map((l) => l.Prefix))], ['docs/']);
+    assert.deepEqual(client.left(), [...inside.filter((e) => e.endsWith('new')), ...outside].sort());
+    assert.deepEqual(result, { total: 5, errors: [], changedKeys: [], listError: null });
   });
 
   test('never deletes a version from outside the folder, even when the listing returns one', async () => {
@@ -97,13 +134,68 @@ describe('purgeAllVersions', () => {
     assert.deepEqual(client.deleted(), ['docs/b.txt v2']);
   });
 
-  test('a listing that fails on a later page deletes nothing', async () => {
-    const a = old('a.txt', 'v1');
-    const client = makeMockClient({
-      pages: [{ Versions: [a], IsTruncated: true, NextKeyMarker: 'a.txt' }, new Error('Network timeout')],
-    });
-    await assert.rejects(purge(client, '', loaded([a])), /Network timeout/);
+  test('a first listing that fails deletes nothing', async () => {
+    const client = makeMockClient({ pages: [new Error('Network timeout')] });
+    await assert.rejects(purge(client, '', loaded([old('a.txt', 'v1')])), /Network timeout/);
     assert.equal(client.deletedBatches.length, 0);
+  });
+
+  test('a later listing that fails stops the purge and says so, with what was done', async () => {
+    const client = makeBucket(['a new', 'a old', 'b new', 'b old', 'c new', 'c old'], { pageSize: 3 });
+    client.beforeList = (n) => {
+      if (n === 2) throw new Error('Network timeout');
+    };
+    const { total, errors, listError } = await purge(client, '', loaded([], { isTruncated: true, nextKeyMarker: '' }));
+    assert.equal(listError.message, 'Network timeout');
+    assert.equal(total, 1);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(client.left(), ['a new', 'b new', 'b old', 'c new', 'c old']);
+  });
+
+  // BUG-092: the whole folder was listed before the first delete, so a file brought back meanwhile
+  // was still deleted as an "old version". Each page is now deleted right after it is listed.
+  describe('a file brought back while the purge runs', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const deletedFiles = names.flatMap((n) => [`${n} marker`, `${n} content`]);
+
+    for (const pageSize of [3, 4, 5]) {
+      test(`survives from the first delete on, ${pageSize} entries a page`, async () => {
+        const client = makeBucket(deletedFiles, { pageSize });
+        client.beforeDelete = (n) => {
+          if (n === 1) for (const k of ['c', 'f']) client.remove(`${k} marker`);
+        };
+        await purge(client, '', loaded([], { isTruncated: true, nextKeyMarker: '' }));
+        assert.deepEqual(client.left(), ['c content', 'f content'], 'both restored files, and nothing else');
+      });
+    }
+
+    test('is named when the panel had shown it as deleted', async () => {
+      const client = makeBucket(deletedFiles, { pageSize: 4 });
+      client.beforeDelete = (n) => {
+        if (n === 1) client.remove('f marker');
+      };
+      const shown = loaded(deletedFiles.map((e) => ({ Key: e.split(' ')[0], VersionId: e.split(' ')[1] })));
+      const { changedKeys } = await purge(client, '', shown);
+      assert.deepEqual(client.left(), ['f content']);
+      assert.deepEqual(changedKeys, ['f']);
+    });
+  });
+
+  test('a file cut by the end of a page is deleted in one batch, its marker with its content', async () => {
+    const client = makeBucket(['a new', 'a old', 'b marker', 'b v2', 'b v1', 'c new', 'c old'], { pageSize: 4 });
+    await purge(client, '', loaded([], { isTruncated: true, nextKeyMarker: '' }));
+    const withB = client.batches.filter((batch) => batch.some((e) => e.startsWith('b ')));
+    assert.equal(withB.length, 1);
+    assert.deepEqual(withB[0].filter((e) => e.startsWith('b ')).sort(), ['b marker', 'b v1', 'b v2']);
+    assert.deepEqual(client.left(), ['a new', 'c new']);
+  });
+
+  test('one file with more versions than a page holds is purged whole', async () => {
+    const versions = Array.from({ length: 11 }, (_, i) => `big v${String(11 - i).padStart(2, '0')}`);
+    const client = makeBucket(['a new', 'a old', ...versions, 'c new', 'c old'], { pageSize: 3 });
+    const { total } = await purge(client, '', loaded([], { isTruncated: true, nextKeyMarker: '' }));
+    assert.deepEqual(client.left(), ['a new', 'big v11', 'c new']);
+    assert.equal(total, 12);
   });
 
   // BUG-090: the rows can be older than the bucket. They are compared against, never deleted from.
@@ -184,7 +276,7 @@ describe('purgeAllVersions', () => {
 
   test('sends no delete when nothing is hidden', async () => {
     const client = makeMockClient({ pages: [{ Versions: [live('a.txt', 'v1')] }] });
-    assert.deepEqual(await purge(client, '', loaded()), { total: 0, errors: [], changedKeys: [] });
+    assert.deepEqual(await purge(client, '', loaded()), { total: 0, errors: [], changedKeys: [], listError: null });
     assert.equal(client.deletedBatches.length, 0);
   });
 });

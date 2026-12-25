@@ -259,6 +259,33 @@ describe('HiddenVersions — Undelete, then Purge all', () => {
     cleanup();
   });
 
+  test('a purge that stops partway says so and lists what is left', async () => {
+    const client = bucketClient(OLD_AND_DELETED);
+    const { cleanup, query, queryAll } = await openPanel(client);
+    const send = client.send;
+    let lists = 0;
+    client.send = async (cmd) => {
+      if (cmd.constructor.name === 'ListObjectVersionsCommand' && ++lists <= 2) {
+        if (lists === 2) throw new Error('connection lost');
+        // The first page: back.txt whole, and the start of other.txt.
+        const all = await send(cmd);
+        return {
+          ...all,
+          Versions: all.Versions.slice(0, 2),
+          IsTruncated: true,
+          NextKeyMarker: 'docs/other.txt',
+          NextVersionIdMarker: 'new',
+        };
+      }
+      return send(cmd);
+    };
+    await click('.modal-actions button', 'Purge all');
+    assert.match(query('.modal-error').textContent, /stopped before the end.*connection lost/);
+    assert.deepEqual(client.left(), ['docs/other.txt new', 'docs/other.txt old']);
+    assert.equal(queryAll('tbody .file-row').length, 1, 'the panel lists what is left');
+    cleanup();
+  });
+
   test('Escape does not hide a purge that is still running', async () => {
     const client = bucketClient(OLD_AND_DELETED);
     let finish;

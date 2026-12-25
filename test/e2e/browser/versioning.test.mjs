@@ -225,4 +225,58 @@ describe('versioning — Purge all stays inside the open folder', () => {
       await context.close();
     }
   });
+
+  // BUG-092: brought back while the purge is running, after its first delete request has left.
+  e2eTest('a file brought back while Purge all is running survives', async () => {
+    ctx.mock.reset();
+    ctx.mock.configure({ bucket: BUCKET, versioning: true });
+    for (const key of ['m/1.txt', 'm/2.txt', 'm/3.txt']) {
+      await put(key, 'old');
+      await put(key, 'new');
+    }
+    for (const key of ['m/back.txt', 'm/gone.txt']) {
+      await put(key, 'keepme');
+      await ctx.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
+    }
+    const versions = await ctx.client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));
+    const marker = versions.DeleteMarkers.find((m) => m.Key === 'm/back.txt');
+    ctx.mock.configure({ versionPageSize: 4 });
+
+    const context = await newE2EContext(browser);
+    const page = await newE2EPage(context);
+    let deletes = 0;
+    try {
+      await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+      await connectApp(page, ctx.browserEndpoint);
+      await page.locator('[data-testid="folder-row:m"] .file-dir').click();
+      await page.locator('[data-testid="file-row:1.txt"]').waitFor({ timeout: scaleTimeout(10000) });
+      await page.locator('.bucket-tools-btn').click();
+      await page.locator('.bucket-tools-menu button:has-text("Hidden versions")').click();
+      // The other computer's Undelete lands while the first delete request is on its way.
+      await page.route(
+        (url) => url.searchParams.has('delete'),
+        async (route) => {
+          if (route.request().method() === 'POST' && ++deletes === 1)
+            await ctx.client.send(
+              new DeleteObjectCommand({ Bucket: BUCKET, Key: marker.Key, VersionId: marker.VersionId }),
+            );
+          await route.continue();
+        },
+      );
+      await page.locator('.hidden-versions-header button:has-text("Purge all")').click();
+      await page.locator('.modal-actions button:has-text("Purge all")').click();
+      await page.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+
+      ctx.mock.configure({ versionPageSize: 1000 });
+      assert.ok(deletes > 0, 'the Undelete ran during the purge');
+      assert.deepEqual(await hidden(), [], 'everything still hidden was purged');
+      assert.deepEqual(
+        await liveKeys(),
+        ['m/1.txt', 'm/2.txt', 'm/3.txt', 'm/back.txt'],
+        'the file brought back is still there',
+      );
+    } finally {
+      await context.close();
+    }
+  });
 });

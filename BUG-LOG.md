@@ -4,6 +4,42 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-092 — A file brought back while "Purge all" was running was still deleted for good
+
+**Date:** 2026-12-25 · GitLab #93 · found by the second QA pass on MR !30 (g1) · in every release up
+to v1.70.4 · fixed in v1.70.5
+
+**Symptom.** "Purge all" is running in a folder; someone brings a deleted file back there from
+another tab, app or computer. The file is deleted for good a moment later, and nothing says so.
+
+**Root cause (verified by test).** `purgeAllVersions` listed every page of the folder before its first
+delete, then deleted from that one list. The gap between a file's listing and its delete grew with
+the folder: 0.7 s at 800 entries and about 4.2 s at 5,000 (QA's measurements), about a minute and a
+half at 100,000 (arithmetic).
+
+**Fix.** It lists one page, deletes what is hidden on it, then lists the next. A page can end inside
+a file, so its last file is left for the next page, which starts after the last whole file: each
+file is judged and deleted whole, in one batch, and no page starts from a version that was just
+deleted. That also covers the third item of #94 (a lost batch could bring a deleted file back) for
+every file that fits on a page. A listing that fails partway now stops the purge with a message; before, nothing had
+been deleted yet at that point.
+
+**Not covered.** The gap is about one request, not zero: S3 has no conditional delete for this. One
+file with more versions than a page holds is collected over several pages first. The harness's
+mock is not a real provider: that providers take a key marker without a version marker (the S3 API
+documents it so) is not tested against one.
+
+**Test.** E2E `versioning.test.mjs` "a file brought back while Purge all is running survives": the
+Undelete lands as the first delete request leaves. Unit tests cover page sizes, a file cut by a
+page's end, one file over several pages, and a failed later listing. **Matched pair**, image
+`mcr.microsoft.com/playwright:v1.60.0-noble`, desktop lanes, on the testbox: on b2adf88 (v1.70.4) the new
+test fails in chromium, firefox and webkit, `m/back.txt` is gone (run 20261225-111756 in wt93-red);
+with the fix it passes in all three, with the rest of `versioning` and `prefix-scope` as sideways
+checks (run 20261225-111756 in wt93).
+
+**Why it wasn't caught earlier.** It was known and recorded as not covered under BUG-090, where the
+gap was thought to be one request long; QA measured it.
+
 ## BUG-091 — Pushing a work branch published a public release before it was checked or approved
 
 **Date:** 2026-12-25 · GitLab #92 · v1.70.3 went out this way · fixed in the repo's tooling (no app release)

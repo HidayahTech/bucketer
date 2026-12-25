@@ -7,6 +7,14 @@ Heading format: `## [version] — date — Title`
 
 ---
 
+## [1.70.5] — 2026-12-25 — A file brought back while "Purge all" is running is no longer deleted with the rest
+
+If someone brought a deleted file back, from another tab, app or computer, while "Purge all" was running in the same folder, that file could still be deleted for good. "Purge all" first listed the whole folder and only then deleted, so it went by a list that could be seconds old, or more than a minute old in a folder with a hundred thousand versions. Every earlier release did this.
+
+It now deletes each page of versions (1,000 on most providers) as soon as it has listed it, so the time in which a file could be caught is about as long as one request, however large the folder is. It can't be closed completely: storage providers have no "delete only if this is still an old version". So it is still best not to bring files back in a folder while it is being purged. A single file with more versions than one page holds is listed whole first, and takes longer (BUG-092).
+
+If the connection drops partway, "Purge all" now says that it stopped before the end, and the panel lists what is left. What it had deleted up to then is gone, as you asked.
+
 ## [1.70.4] — 2026-12-25 — "Purge all" never deletes a file you have just brought back
 
 **Use this version instead of 1.70.3.** If you brought a deleted file back with Undelete in the Hidden versions panel and then pressed "Purge all", the file you had just saved was deleted for good. The panel still listed its content as an old version, although it was the current one again, and "Purge all" went by that list. The same happened when the file was brought back in another tab after the panel had loaded. Every release up to 1.70.3 did this, and the 1.70.3 confirmation suggested doing it in just that order.

@@ -126,20 +126,25 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
     setDeleting(true);
     setDeleteError(null);
     try {
-      const { total, errors, changedKeys } = await purgeAllVersions(client, {
+      const { total, errors, changedKeys, listError } = await purgeAllVersions(client, {
         bucket,
         prefix: prefix || '',
         loaded: { rows: rows || [], isTruncated, nextKeyMarker },
       });
 
-      if (errors.length > 0) {
-        const first = errors[0];
-        setDeleteError(
-          new Error(
-            `${errors.length} of ${total} version${total !== 1 ? 's' : ''} could not be deleted. ` +
-              `First error — ${first.Key}: ${first.Message}`,
-          ),
+      const problems = [];
+      if (listError)
+        problems.push(
+          'Purge all stopped before the end, because the rest could not be listed; the versions still there are kept. ' +
+            `Error — ${listError.message || listError}`,
         );
+      if (errors.length > 0)
+        problems.push(
+          `${errors.length} of ${total} version${total !== 1 ? 's' : ''} could not be deleted. ` +
+            `First error — ${errors[0].Key}: ${errors[0].Message}`,
+        );
+      if (problems.length > 0) {
+        setDeleteError(new Error(problems.join(' ')));
       } else {
         setPendingDelete(null);
       }

@@ -1,9 +1,25 @@
 // Copyright (C) 2026 HidayahTech, LLC
 // @generated — do not edit directly. Source of truth: CHANGELOG.md (parsed by build.mjs).
 
-export const CURRENT_VERSION = '1.70.4';
+export const CURRENT_VERSION = '1.70.5';
 
 export const CHANGELOG = [
+  {
+    "version": "1.70.5",
+    "date": "2026-12-25",
+    "title": "A file brought back while \"Purge all\" is running is no longer deleted with the rest",
+    "changes": [
+      {
+        "para": "If someone brought a deleted file back, from another tab, app or computer, while \"Purge all\" was running in the same folder, that file could still be deleted for good. \"Purge all\" first listed the whole folder and only then deleted, so it went by a list that could be seconds old, or more than a minute old in a folder with a hundred thousand versions. Every earlier release did this."
+      },
+      {
+        "para": "It now deletes each page of versions (1,000 on most providers) as soon as it has listed it, so the time in which a file could be caught is about as long as one request, however large the folder is. It can't be closed completely: storage providers have no \"delete only if this is still an old version\". So it is still best not to bring files back in a folder while it is being purged. A single file with more versions than one page holds is listed whole first, and takes longer (BUG-092)."
+      },
+      {
+        "para": "If the connection drops partway, \"Purge all\" now says that it stopped before the end, and the panel lists what is left. What it had deleted up to then is gone, as you asked."
+      }
+    ]
+  },
   {
     "version": "1.70.4",
     "date": "2026-12-25",
@@ -103,16 +119,6 @@ export const CHANGELOG = [
     "changes": [
       {
         "para": "The second half of the layout regroup picked in the 2026-10-16 design review (\"layout A\"). One menu per row: each file and folder row carried four to six unlabelled icon buttons, which wrapped onto two or three lines on tablets and phones. A row now has one Download button and a \"⋯\" menu that names every other action in words: Copy share link, Properties, Rename, Move to… and Delete… for a file; Download as ZIP, Rename, Move to… and Delete folder… for a folder. Near the bottom of the screen the menu opens upward, so Delete is never below the fold; on phones it opens as a sheet at the bottom of the screen, with a Cancel button. The selection bar stays in view: on wider screens, after you tick files and scroll down a long folder, Copy, Move and Delete for the selection stay at the top of the screen instead of scrolling away. When a filter hides some of what you ticked, the bar says how many (\"· 2 not shown by the filter\"). Downloads in one click: downloading one ticked file now just downloads it, and two or more ticked files totalling 64 MiB or less download at once as a single ZIP, with progress under Activity. Folders and bigger selections still open the download panel, which counts them first; so does any browser that cannot build a ZIP (Safari). Delete says what it reaches: the confirmation names the bucket, its storage address and the folder it is in, and its button says how many files (\"Delete 3 files\"). The filter says what it searched: it is labelled \"Filter loaded items\", its count reads, say, \"12 of 1000 loaded · more available\" when the folder has more than was loaded, and a filter with no match says it only looked at the loaded items. Your buckets: the sidebar now opens every account when you have eight buckets or fewer (it showed only the active one); a collapsed account says how many buckets it holds; \"+ bucket\" is now \"Add bucket for this key\", with a larger button; account names wrap instead of cutting off the end of the key; and the secret's note reads \"Your secret is kept only until you close this tab. It is never saved.\" Next: the connect screen loses its \"Save current as a bucket…\" button, since every bucket you connect to is remembered (v1.68.1)."
-      }
-    ]
-  },
-  {
-    "version": "1.67.2",
-    "date": "2026-10-17",
-    "title": "Release pages carry their release notes again",
-    "changes": [
-      {
-        "para": "No change to the app. Every GitLab Release since v1.45.0 published with an empty description: the release script kept only lines starting with \"- \" from each changelog entry, and the entries had become paragraphs. Each Release now carries its whole changelog entry, as this list does. The v1.63.4 to v1.67.1 Releases were filled in by hand; older empty ones are unchanged (BUG-083)."
       }
     ]
   }
