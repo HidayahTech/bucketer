@@ -22,6 +22,9 @@ const newId = () => crypto.randomBytes(16).toString('hex');
 const xmlEsc = (s) =>
   String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c]);
 
+const xmlUnesc = (s) =>
+  s.replace(/&(lt|gt|amp|apos|quot);/g, (_, e) => ({ lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' })[e]);
+
 // Default CORS mirrors src/lib/cors-config.js corsJson(). allowedHeaders may contain wildcard
 // entries (e.g. 'x-amz-*'); the preflight matches requested headers against them (like real S3).
 const DEFAULT_CORS = () => ({
@@ -654,7 +657,7 @@ export function createMockS3(opts = {}) {
     const deleted = [],
       errors = [];
     for (const { k, versionId } of keys) {
-      const key = k.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      const key = xmlUnesc(k);
       if (!inScope(key)) {
         errors.push(
           `<Error><Key>${xmlEsc(key)}</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`,

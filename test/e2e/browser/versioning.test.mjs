@@ -20,6 +20,7 @@ import {
   newE2EPage,
   e2eTest,
   rowAction,
+  waitForUploadsSettled,
 } from '../harness.mjs';
 
 let ctx, app, browser;
@@ -70,7 +71,9 @@ describe('versioning — delete marker then undelete', () => {
       assert.ok(!(await liveKeys()).includes('v.txt'), 'a versioned delete hides the file');
       assert.equal(await markerCount(), 1, 'a delete marker exists');
 
-      // Open the Hidden Versions panel and undelete (remove the delete marker).
+      // Open the Hidden Versions panel and undelete (remove the delete marker). Not before the upload
+      // panel has folded: that moves the page, and the click could land beside the button.
+      await waitForUploadsSettled(page);
       // Layout A (v1.67.0): from the header's Bucket tools menu.
       await page.locator('.bucket-tools-btn').click();
       await page.locator('.bucket-tools-menu button:has-text("Hidden versions")').click();
@@ -145,6 +148,79 @@ describe('versioning — Purge all stays inside the open folder', () => {
         'the folder is purged and everything outside it is still there',
       );
       assert.deepEqual(await liveKeys(), live, 'no current file changed and no deleted file came back');
+    } finally {
+      await context.close();
+    }
+  });
+
+  // BUG-090: the dialog tells people to Undelete first; the restored file must survive the purge.
+  e2eTest('a file brought back with Undelete survives Purge all', async () => {
+    ctx.mock.reset();
+    ctx.mock.configure({ bucket: BUCKET, versioning: true });
+    for (const text of ['old', 'new']) await put('m/1.txt', text);
+    await put('m/back.txt', 'keepme');
+    await ctx.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'm/back.txt' }));
+
+    const context = await newE2EContext(browser);
+    const page = await newE2EPage(context);
+    try {
+      await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+      await connectApp(page, ctx.browserEndpoint);
+      await page.locator('[data-testid="folder-row:m"] .file-dir').click();
+      await page.locator('[data-testid="file-row:1.txt"]').waitFor({ timeout: scaleTimeout(10000) });
+      await page.locator('.bucket-tools-btn').click();
+      await page.locator('.bucket-tools-menu button:has-text("Hidden versions")').click();
+      await page.locator('.hidden-versions tbody button[title*="Undelete"]').click();
+      await page.locator('.modal-actions button:has-text("Undelete")').click();
+      await page.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+      assert.deepEqual(await liveKeys(), ['m/1.txt', 'm/back.txt'], 'the file is back');
+
+      await page.locator('.hidden-versions-header button:has-text("Purge all")').click();
+      await page.locator('.modal-actions button:has-text("Purge all")').click();
+      await page.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+      assert.deepEqual(await hidden(), [], 'the old version was purged');
+      assert.deepEqual(await liveKeys(), ['m/1.txt', 'm/back.txt'], 'the restored file is still there');
+    } finally {
+      await context.close();
+    }
+  });
+
+  // The same, with the Undelete done in a second tab after this tab loaded its list.
+  e2eTest('a file brought back from another tab survives Purge all, and the panel says so', async () => {
+    ctx.mock.reset();
+    ctx.mock.configure({ bucket: BUCKET, versioning: true });
+    for (const text of ['old', 'new']) await put('m/1.txt', text);
+    await put('m/back.txt', 'keepme');
+    await ctx.client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: 'm/back.txt' }));
+
+    const context = await newE2EContext(browser);
+    const openPanel = async () => {
+      const page = await newE2EPage(context);
+      await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+      await connectApp(page, ctx.browserEndpoint);
+      await page.locator('[data-testid="folder-row:m"] .file-dir').click();
+      await page.locator('[data-testid="file-row:1.txt"]').waitFor({ timeout: scaleTimeout(10000) });
+      await page.locator('.bucket-tools-btn').click();
+      await page.locator('.bucket-tools-menu button:has-text("Hidden versions")').click();
+      await page.locator('.hidden-versions tbody button[title*="Undelete"]').waitFor();
+      return page;
+    };
+    try {
+      const first = await openPanel();
+      const second = await openPanel();
+      await second.locator('.hidden-versions tbody button[title*="Undelete"]').click();
+      await second.locator('.modal-actions button:has-text("Undelete")').click();
+      await second.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+      assert.deepEqual(await liveKeys(), ['m/1.txt', 'm/back.txt'], 'the file is back');
+
+      await first.bringToFront();
+      await first.locator('.hidden-versions-header button:has-text("Purge all")').click();
+      await first.locator('.modal-actions button:has-text("Purge all")').click();
+      await first.locator('.modal-actions').waitFor({ state: 'detached', timeout: scaleTimeout(10000) });
+      assert.deepEqual(await hidden(), [], 'the old version was purged');
+      assert.deepEqual(await liveKeys(), ['m/1.txt', 'm/back.txt'], 'the restored file is still there');
+      const notice = await first.locator('.hidden-versions .banner').textContent();
+      assert.match(notice, /1 file changed after this list was loaded.*back\.txt/);
     } finally {
       await context.close();
     }

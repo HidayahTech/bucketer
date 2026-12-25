@@ -1,9 +1,25 @@
 // Copyright (C) 2026 HidayahTech, LLC
 // @generated — do not edit directly. Source of truth: CHANGELOG.md (parsed by build.mjs).
 
-export const CURRENT_VERSION = '1.70.3';
+export const CURRENT_VERSION = '1.70.4';
 
 export const CHANGELOG = [
+  {
+    "version": "1.70.4",
+    "date": "2026-12-25",
+    "title": "\"Purge all\" never deletes a file you have just brought back",
+    "changes": [
+      {
+        "para": "Use this version instead of 1.70.3. If you brought a deleted file back with Undelete in the Hidden versions panel and then pressed \"Purge all\", the file you had just saved was deleted for good. The panel still listed its content as an old version, although it was the current one again, and \"Purge all\" went by that list. The same happened when the file was brought back in another tab after the panel had loaded. Every release up to 1.70.3 did this, and the 1.70.3 confirmation suggested doing it in just that order."
+      },
+      {
+        "para": "\"Purge all\" now lists the folder again at the moment you confirm, and deletes only what is an old version or a deleted file at that moment. A file that changed after the panel was loaded is left alone, and the panel names it. After an Undelete the panel also loads its list again, so it no longer offers to delete the file you brought back. This cannot restore a file already lost this way (BUG-090)."
+      },
+      {
+        "para": "Also in \"Purge all\": when the connection drops, the message now says how many versions could not be deleted (up to 1,000 were counted as one) and the list shows what is really left; and pressing Escape or clicking beside the confirmation no longer hides a purge that is still running. The confirmation is also plainer about what goes: the earlier copies kept when files were changed, and every file that was deleted."
+      }
+    ]
+  },
   {
     "version": "1.70.3",
     "date": "2026-12-25",
@@ -97,16 +113,6 @@ export const CHANGELOG = [
     "changes": [
       {
         "para": "No change to the app. Every GitLab Release since v1.45.0 published with an empty description: the release script kept only lines starting with \"- \" from each changelog entry, and the entries had become paragraphs. Each Release now carries its whole changelog entry, as this list does. The v1.63.4 to v1.67.1 Releases were filled in by hand; older empty ones are unchanged (BUG-083)."
-      }
-    ]
-  },
-  {
-    "version": "1.67.1",
-    "date": "2026-10-17",
-    "title": "Ticking a file on a phone no longer moves the list",
-    "changes": [
-      {
-        "para": "On a phone, ticking the first file inserted the selection bar above the file list and pushed every row about 122 px down the page, so a quick second tap could tick a different file than the one you aimed at, just before a Delete or Move. On phones the selection bar now sits at the bottom of the screen and nothing moves when it appears. The list leaves room under its last row so nothing hides behind the bar, and a row you tab or scroll to stays above it (that last part needs Firefox 121 or newer; other current browsers have it). On wider screens the bar stays above the list (BUG-082)."
       }
     ]
   }

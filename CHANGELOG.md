@@ -7,6 +7,14 @@ Heading format: `## [version] — date — Title`
 
 ---
 
+## [1.70.4] — 2026-12-25 — "Purge all" never deletes a file you have just brought back
+
+**Use this version instead of 1.70.3.** If you brought a deleted file back with Undelete in the Hidden versions panel and then pressed "Purge all", the file you had just saved was deleted for good. The panel still listed its content as an old version, although it was the current one again, and "Purge all" went by that list. The same happened when the file was brought back in another tab after the panel had loaded. Every release up to 1.70.3 did this, and the 1.70.3 confirmation suggested doing it in just that order.
+
+"Purge all" now lists the folder again at the moment you confirm, and deletes only what is an old version or a deleted file at that moment. A file that changed after the panel was loaded is left alone, and the panel names it. After an Undelete the panel also loads its list again, so it no longer offers to delete the file you brought back. This cannot restore a file already lost this way (BUG-090).
+
+Also in "Purge all": when the connection drops, the message now says how many versions could not be deleted (up to 1,000 were counted as one) and the list shows what is really left; and pressing Escape or clicking beside the confirmation no longer hides a purge that is still running. The confirmation is also plainer about what goes: the earlier copies kept when files were changed, and every file that was deleted.
+
 ## [1.70.3] — 2026-12-25 — "Purge all" in a folder no longer deletes old versions elsewhere in the bucket
 
 **Please update before using "Purge all" again.** In the Hidden versions panel, "Purge all" used inside a folder could permanently delete old versions and deleted files outside that folder. It happened when the folder, with everything under it, held more than one page of versions (1,000 on most providers, current files included) and you had not first loaded them all. Bucketer asked for the first page of that folder, but asked for the following pages without naming the folder, so it was given, and deleted, the old versions of everything that comes after that folder in the bucket's alphabetical order. Files you could still see kept their current version. A file you had deleted, but could still have brought back, was removed for good. Every release from v1.16.0 (8 June 2026) to v1.70.2 did this.

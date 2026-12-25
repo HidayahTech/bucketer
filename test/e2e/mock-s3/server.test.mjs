@@ -442,15 +442,16 @@ describe('mock S3 — versioning', () => {
   });
 
   test('DeleteObjects with a VersionId permanently removes only that version', async () => {
+    const Key = `it's "v" & <co>`; // every character XML escapes
     mock.configure({ bucket: BUCKET, versioning: true });
-    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key: 'v', Body: body('one') }));
-    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key: 'v', Body: body('two') }));
+    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body: body('one') }));
+    await client.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body: body('two') }));
     const before = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));
     const old = before.Versions.find((v) => !v.IsLatest);
     await client.send(
       new DeleteObjectsCommand({
         Bucket: BUCKET,
-        Delete: { Objects: [{ Key: 'v', VersionId: old.VersionId }], Quiet: true },
+        Delete: { Objects: [{ Key, VersionId: old.VersionId }], Quiet: true },
       }),
     );
     const after = await client.send(new ListObjectVersionsCommand({ Bucket: BUCKET }));

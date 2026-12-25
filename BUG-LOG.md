@@ -4,6 +4,43 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-090 — Undelete, then "Purge all", permanently deleted the restored file
+
+**Date:** 2026-12-25 · found by the independent QA of MR !30 · present since v1.0.0 (74d669c,
+2026-05-21) · fixed in v1.70.4
+
+**Symptom.** Delete a file on a versioned bucket, bring it back with Undelete in the Hidden
+versions panel, press "Purge all": the restored file is gone for good. The same when the Undelete
+was done in another tab after the panel loaded. v1.70.3's dialog text recommended that order.
+
+**Root cause (verified by test).** Undelete removes the marker, which makes the version under it
+current. The panel dropped only the marker's row and kept the content's row as "Old version".
+`purgeAllVersions` deleted the loaded rows by version id, without asking whether they were still
+hidden. The stale row's own delete button pointed at the live file too.
+
+**Fix.** `purgeAllVersions` lists the folder afresh and deletes only what that listing says is
+hidden. The loaded rows are only compared against: a key whose hidden versions differ from what the
+panel showed is left alone and named in the panel. A failed listing deletes nothing. After an
+Undelete the panel drops that file's rows and lists again. In the same function, from the same QA:
+a batch lost to the network counts every version in it (it counted as one), the panel lists what is
+left after a failure, and Escape or a click outside no longer hides a running purge.
+
+**Not covered.** S3 has no "delete if still hidden", so an Undelete made elsewhere between the
+fresh listing and its delete is not caught. A row whose file was brought back in another tab still
+offers the single-row delete until the panel is refreshed.
+
+**Test.** E2E `versioning.test.mjs`: Undelete in the panel, then Purge all; and Undelete in a second
+tab. Component and unit tests cover the rest. **Matched pair**, image
+`mcr.microsoft.com/playwright:v1.60.0-noble`, desktop lanes, on the testbox: on d621084 (v1.70.3)
+both Undelete arms fail in chromium, firefox and webkit, `m/back.txt` is gone (run 20261225-031020);
+with the fix they pass in all three (run 20261225-031409), and in 8 more Firefox rounds
+(20261225-032558). In the first of those runs the older "delete marker then undelete" test failed
+once in Firefox: its dialog never opened. Likely the page jump after an upload (#81), not proven;
+it now waits for that with `waitForUploadsSettled`.
+
+**Why it wasn't caught earlier.** Undelete and Purge all were only ever tested apart, and until
+v1.70.3 the mock could not delete by version id in a batch.
+
 ## BUG-089 — The "Purge all" confirmation promised that deleted files would come back
 
 **Date:** 2026-12-25 · found by the KB-206 code review's verification (NEW-1) · fixed in v1.70.3
