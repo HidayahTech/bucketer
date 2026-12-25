@@ -4,6 +4,115 @@ A living record of real bugs encountered and resolved during development. Each e
 
 ---
 
+## BUG-090 — Undelete, then "Purge all", permanently deleted the restored file
+
+**Date:** 2026-12-25 · found by the independent QA of MR !30 · present since v1.0.0 (74d669c,
+2026-05-21) · fixed in v1.70.4
+
+**Symptom.** Delete a file on a versioned bucket, bring it back with Undelete in the Hidden
+versions panel, press "Purge all": the restored file is gone for good. The same when the Undelete
+was done in another tab after the panel loaded. v1.70.3's dialog text recommended that order.
+
+**Root cause (verified by test).** Undelete removes the marker, which makes the version under it
+current. The panel dropped only the marker's row and kept the content's row as "Old version".
+`purgeAllVersions` deleted the loaded rows by version id, without asking whether they were still
+hidden. The stale row's own delete button pointed at the live file too.
+
+**Fix.** `purgeAllVersions` lists the folder afresh and deletes only what that listing says is
+hidden. The loaded rows are only compared against: a key whose hidden versions differ from what the
+panel showed is left alone and named in the panel. A failed listing deletes nothing. After an
+Undelete the panel drops that file's rows and lists again. In the same function, from the same QA:
+a batch lost to the network counts every version in it (it counted as one), the panel lists what is
+left after a failure, and Escape or a click outside no longer hides a running purge.
+
+**Not covered.** S3 has no "delete if still hidden", so an Undelete made elsewhere between the
+fresh listing and its delete is not caught. A row whose file was brought back in another tab still
+offers the single-row delete until the panel is refreshed.
+
+**Test.** E2E `versioning.test.mjs`: Undelete in the panel, then Purge all; and Undelete in a second
+tab. Component and unit tests cover the rest. **Matched pair**, image
+`mcr.microsoft.com/playwright:v1.60.0-noble`, desktop lanes, on the testbox: on d621084 (v1.70.3)
+both Undelete arms fail in chromium, firefox and webkit, `m/back.txt` is gone (run 20261225-031020);
+with the fix they pass in all three (run 20261225-031409), and in 8 more Firefox rounds
+(20261225-032558). In the first of those runs the older "delete marker then undelete" test failed
+once in Firefox: its dialog never opened. Likely the page jump after an upload (#81), not proven;
+it now waits for that with `waitForUploadsSettled`.
+
+**Why it wasn't caught earlier.** Undelete and Purge all were only ever tested apart, and until
+v1.70.3 the mock could not delete by version id in a batch.
+
+## BUG-089 — The "Purge all" confirmation promised that deleted files would come back
+
+**Date:** 2026-12-25 · found by the KB-206 code review's verification (NEW-1) · fixed in v1.70.3
+
+**Symptom.** The dialog said delete markers "will also be removed, which will undelete those
+files — their previous versions will reappear in the listing". Purge all destroys them: one
+deleted file, in any folder, is enough. Someone pressing it to bring files back lost them for good.
+
+**Root cause (verified by the review's test on v1.70.2).** The text describes removing a delete
+marker alone. `collectHiddenVersions` also returns every version under the marker (none is
+`IsLatest`), so the same purge deletes the content too.
+
+**Fix.** Words only: the dialog names the bucket and the folder (or the whole bucket), says every
+old version and all deleted files there are permanently deleted, including any not loaded yet, that
+it can't be undone, and that a single file's own Undelete is the way to bring it back. What the
+purge deletes inside the folder is unchanged. The single-row dialogs, which describe removing one
+marker, were already right.
+
+**Test.** Component `test/components/hidden-versions.test.jsx` "what the Purge all dialog says"
+(three tests). All three fail on the old text
+(testbox run 20261225-024632) and pass after (run 20261225-023949). E2E `versioning.test.mjs` now has a deleted file in the purged folder and
+asserts that nothing of it is left.
+
+**Why it wasn't caught earlier.** No test read the dialog, and the mock ignored `VersionId` in a
+batch delete, so what a purge does to a deleted file could not be seen end to end.
+
+## BUG-088 — "Purge all" in a folder permanently deleted versions outside it
+
+**Date:** 2026-12-25 · found by the KB-206 code review (BUCK-01) · present since v1.16.0
+(2026-06-08, commit 0c7b52b) · fixed in v1.70.3
+
+**Symptom.** Hidden versions → "Purge all" inside a folder with more than one page of version
+entries (1,000 on S3 and B2, current versions included), with pages still unloaded, permanently
+deleted old versions and delete markers of every key that sorts after the last loaded entry in the
+whole bucket. Soft-deleted files outside the folder lost all their content. Current versions
+survived. The dialog closed as if it had worked. There is no undo: the deletes name version ids.
+
+**Root cause (verified by test).** `purgeAllVersions` (`purge-versions.js`) sent
+`Prefix: km ? undefined : prefix`, on the belief that only the first request needs it. S3 does not
+carry the prefix over: a request with a `KeyMarker` and no `Prefix` lists the bucket from that key
+on, and the function deletes what it lists. The loop sent the prefix on every page until the
+extraction in 0c7b52b.
+
+**Fix.** The prefix goes with every request. As a second guard, rows whose key does not start with
+the prefix are dropped before the delete. Blast radius: this function only; `HiddenVersions.jsx` is
+its one caller. Other instances of the class: none. Read: `delete-queue`, `move-queue` (source and
+destination scans), `crawl-prefix`, `dedup-scan`, `multipart-uploads`, `upload-queue`
+(`collectParts`), `list-objects`, `MovePickerModal`; each sends its prefix or key on every page.
+
+**Test.** Unit `test/purge-versions.test.js`: every follow-up listing carries the folder and the
+markers of the page before (reads the requests); a listing that returns keys outside the folder
+gets none of them deleted. E2E `test/e2e/browser/versioning.test.mjs` "Purge all stays inside the
+open folder": every version listing in the mock's request log names the folder, the folder's old
+versions are gone (presence), and every version and marker outside it is still there. The mock now
+pages ListObjectVersions as S3 does and honours `VersionId` in DeleteObjects (self-tests in
+`server.test.mjs`). **Matched pair**, image `mcr.microsoft.com/playwright:v1.60.0-noble`, desktop
+lanes, on the testbox:
+- **PRE** (main 4d8e00c + the tests): unit run 20261225-022248, both new unit tests fail
+  (`Prefix: undefined`; `docs-old/` and `z/` rows deleted). Browser run 20261225-023059: chromium,
+  firefox and webkit fail (the second listing names no folder). With that check skipped, run
+  20261225-023502 fails in all three because `z/1.txt`'s old version and all of the deleted
+  `z/gone.txt` are gone.
+- **POST** (the fix) run 20261225-023949: unit, mock self-tests and the browser spec pass in chromium, firefox and
+  webkit, with `prefix-scope`, `smoke` and `layout-a` as sideways checks (24/0/0 on each).
+- **Harness fidelity:** the page size is set to 2 in the mock instead of seeding over 1,000
+  entries. No run against a real provider.
+
+**Why it wasn't caught earlier.** The unit test ran exactly this case with `prefix: 'docs/'`, but
+returned canned pages and never read the request; its canned rows even lay outside `docs/`. The
+mock answered every version listing in one page and ignored `VersionId` in a batch delete, so no
+end-to-end test of "Purge all" was possible, and none said so.
+
 ## BUG-087 — An already-gone ZIP copy got the "in use by another tab" message
 
 **Date:** 2026-12-05 · GitLab #86 · present since v1.70.1 · fixed in v1.70.2

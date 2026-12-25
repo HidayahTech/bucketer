@@ -53,6 +53,7 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
   const [pendingDelete, setPendingDelete] = useState(null); // row object | 'all'
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
+  const [notice, setNotice] = useState(null); // what the last purge left alone
 
   // Cloudflare R2 does not support versioning — gate early to avoid a confusing empty panel.
   if (provider === 'r2') {
@@ -96,6 +97,7 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
   }
 
   function load() {
+    setNotice(null);
     fetchPage(null, null, true);
   }
 
@@ -105,8 +107,14 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
     setDeleteError(null);
     try {
       await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: row.key, VersionId: row.versionId }));
-      setRows((prev) => prev.filter((r) => !(r.key === row.key && r.versionId === row.versionId)));
+      // Undeleting makes the content below the marker current, so none of this file's rows can be
+      // trusted any more: drop them and list again (BUG-090).
+      const undeleted = row.type === 'delete-marker' && row.isLatest;
+      setRows((prev) =>
+        prev.filter((r) => (undeleted ? r.key !== row.key : !(r.key === row.key && r.versionId === row.versionId))),
+      );
       setPendingDelete(null);
+      if (undeleted) load();
     } catch (err) {
       setDeleteError(err);
     } finally {
@@ -118,30 +126,26 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
     setDeleting(true);
     setDeleteError(null);
     try {
-      const allErrors = await purgeAllVersions(client, {
+      const { total, errors, changedKeys } = await purgeAllVersions(client, {
         bucket,
         prefix: prefix || '',
-        initialRows: rows || [],
-        nextKeyMarker,
-        nextVersionIdMarker,
-        isTruncated,
+        loaded: { rows: rows || [], isTruncated, nextKeyMarker },
       });
 
-      if (allErrors.length > 0) {
-        const first = allErrors[0];
+      if (errors.length > 0) {
+        const first = errors[0];
         setDeleteError(
           new Error(
-            `${allErrors.length} version${allErrors.length !== 1 ? 's' : ''} failed to delete. ` +
+            `${errors.length} of ${total} version${total !== 1 ? 's' : ''} could not be deleted. ` +
               `First error — ${first.Key}: ${first.Message}`,
           ),
         );
       } else {
-        setRows([]);
-        setIsTruncated(false);
-        setNextKeyMarker(null);
-        setNextVersionIdMarker(null);
         setPendingDelete(null);
       }
+      setNotice(changedKeys.length > 0 ? leftAloneText(changedKeys) : null);
+      // Show what is really left, not what was there before.
+      await fetchPage(null, null, true);
     } catch (err) {
       setDeleteError(err);
     } finally {
@@ -150,11 +154,17 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
   }
 
   function handleCancel() {
+    if (deleting) return; // Escape and a click outside would hide a purge that goes on
     setPendingDelete(null);
     setDeleteError(null);
   }
 
   const rel = (key) => key.slice((prefix || '').length) || key;
+  const leftAloneText = (keys) => {
+    const names = keys.slice(0, 3).map(rel).join(', ');
+    const more = keys.length > 3 ? ` and ${keys.length - 3} more` : '';
+    return `${keys.length} file${keys.length !== 1 ? 's' : ''} changed after this list was loaded, so Purge all left ${keys.length !== 1 ? 'them' : 'it'} alone: ${names}${more}.`;
+  };
   const isAll = pendingDelete === 'all';
   const n = rows ? rows.length : 0;
 
@@ -172,13 +182,33 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
           <div class="modal-body">
             {isAll ? (
               <>
+                <dl class="delete-scope">
+                  <dt>Bucket</dt>
+                  <dd>
+                    <strong>{bucket}</strong>
+                  </dd>
+                  <dt>In</dt>
+                  <dd>
+                    {prefix ? (
+                      <>
+                        <code>{prefix}</code> and its subfolders
+                      </>
+                    ) : (
+                      'The whole bucket'
+                    )}
+                  </dd>
+                </dl>
                 <p class="modal-caveat">
-                  This will permanently delete {isTruncated ? `${n}+ ` : `all ${n} `}hidden version{n !== 1 ? 's' : ''}
-                  {isTruncated ? ', including any not yet loaded,' : ''}.
+                  This permanently deletes the earlier copies kept when files here were changed, and every file here
+                  that was deleted. It can’t be undone.
                 </p>
                 <p class="modal-caveat">
-                  Any delete markers in this set will also be removed, which will undelete those files — their previous
-                  versions will reappear in the listing.
+                  {n} stored {n !== 1 ? 'copies and delete records' : 'copy or delete record'} listed
+                  {isTruncated ? ' so far; any not loaded yet are deleted too' : ''}.
+                </p>
+                <p class="modal-caveat">
+                  Deleted files are gone for good; they do not come back. To bring one back, cancel and use its own
+                  Undelete button first. The current version of every other file stays.
                 </p>
                 {provider === 'wasabi' && (
                   <p class="modal-caveat">
@@ -264,6 +294,12 @@ export function HiddenVersions({ client, bucket, prefix, provider, diagnostics, 
             <strong> Delete markers</strong> are what make files appear deleted — the content still exists in storage,
             and removing a delete marker will undelete the file.
           </p>
+
+          {notice && (
+            <div class="banner banner-info" role="status">
+              {notice}
+            </div>
+          )}
 
           {error && (
             <ErrorBlock

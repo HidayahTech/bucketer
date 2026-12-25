@@ -116,3 +116,163 @@ describe('HiddenVersions — requestKey', () => {
     cleanup();
   });
 });
+
+// BUG-089: the dialog said purging "will undelete" deleted files. It destroys them: the marker and
+// every version under it go. The words must name the place, what goes, and that it is final.
+describe('HiddenVersions — what the Purge all dialog says', () => {
+  const page = (IsTruncated) => ({
+    Versions: [{ Key: 'docs/a.txt', VersionId: 'v1', IsLatest: false, Size: 1 }],
+    DeleteMarkers: [{ Key: 'docs/gone.txt', VersionId: 'm1', IsLatest: true }],
+    IsTruncated,
+  });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  async function dialogText(prefix, IsTruncated = false) {
+    const client = listMockClient(page(IsTruncated));
+    const { cleanup } = mount(h(HiddenVersions, { ...BASE_PROPS, prefix, provider: 'b2', client, requestKey: 1 }));
+    await tick();
+    const button = [...document.querySelectorAll('.hidden-versions-header button')].find((b) =>
+      b.textContent.startsWith('Purge all'),
+    );
+    button.click();
+    await tick();
+    const text = document.querySelector('.modal-body').textContent.replace(/\s+/g, ' ');
+    cleanup();
+    return text;
+  }
+
+  test('says deleted files are gone for good, never that they come back', async () => {
+    const text = await dialogText('docs/');
+    assert.doesNotMatch(text, /will undelete|reappear/i);
+    assert.match(text, /deleted files.*permanently|permanently.*deleted files/i);
+    assert.match(text, /can.t be undone/i);
+    assert.match(text, /current version/i);
+  });
+
+  test('names the bucket and the folder, and says when more than the loaded rows go', async () => {
+    const text = await dialogText('docs/', true);
+    assert.ok(text.includes('test-bucket'), text);
+    assert.ok(text.includes('docs/'), text);
+    assert.match(text, /subfolders/);
+    assert.match(text, /not loaded yet/);
+  });
+
+  test('at the top of the bucket it says the whole bucket', async () => {
+    assert.match(await dialogText(''), /whole bucket/i);
+  });
+});
+
+// BUG-090: after an Undelete the restored content is the file's CURRENT version, but the panel kept
+// its row as an "Old version", and Purge all deleted what the rows said: the restored file.
+describe('HiddenVersions — Undelete, then Purge all', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // A bucket that answers from its state, newest version first within a key.
+  function bucketClient(entries, { failDeletes = false } = {}) {
+    let state = entries;
+    const same = (a) => (b) => a.Key === b.Key && a.VersionId === b.VersionId;
+    return {
+      set: (entries) => (state = entries),
+      left: () => state.map((e) => `${e.Key} ${e.VersionId}`),
+      send: async (cmd) => {
+        const { Key, VersionId, Delete } = cmd.input;
+        if (cmd.constructor.name === 'ListObjectVersionsCommand') {
+          const seen = new Set();
+          const all = state.map((e) => {
+            const IsLatest = !seen.has(e.Key);
+            seen.add(e.Key);
+            return { ...e, IsLatest };
+          });
+          return {
+            Versions: all.filter((e) => !e.marker),
+            DeleteMarkers: all.filter((e) => e.marker),
+            IsTruncated: false,
+          };
+        }
+        if (Delete && failDeletes) throw new Error('connection lost');
+        const gone = Delete ? Delete.Objects : [{ Key, VersionId }];
+        state = state.filter((e) => !gone.some(same(e)));
+        return {};
+      },
+    };
+  }
+  const click = async (selector, label) => {
+    const button = [...document.querySelectorAll(selector)].find((b) => (b.title || b.textContent).startsWith(label));
+    assert.ok(button, `no "${label}" button`);
+    button.click();
+    await tick();
+    await tick();
+  };
+
+  test('the restored file survives, and its live version is no longer offered for deletion', async () => {
+    const client = bucketClient([
+      { Key: 'docs/back.txt', VersionId: 'marker', marker: true },
+      { Key: 'docs/back.txt', VersionId: 'content' },
+      { Key: 'docs/other.txt', VersionId: 'new' },
+      { Key: 'docs/other.txt', VersionId: 'old' },
+    ]);
+    const { cleanup, queryAll } = mount(
+      h(HiddenVersions, { ...BASE_PROPS, prefix: 'docs/', provider: 'b2', client, requestKey: 1 }),
+    );
+    await tick();
+    await click('.hidden-versions tbody button', 'Undelete');
+    await click('.modal-actions button', 'Undelete');
+    assert.deepEqual(
+      queryAll('tbody .file-name').map((e) => e.title),
+      ['docs/other.txt'],
+      'only what is still hidden is listed',
+    );
+
+    await click('.hidden-versions-header button', 'Purge all');
+    await click('.modal-actions button', 'Purge all');
+    assert.deepEqual(client.left(), ['docs/back.txt content', 'docs/other.txt new']);
+    cleanup();
+  });
+
+  const OLD_AND_DELETED = [
+    { Key: 'docs/back.txt', VersionId: 'marker', marker: true },
+    { Key: 'docs/back.txt', VersionId: 'content' },
+    { Key: 'docs/other.txt', VersionId: 'new' },
+    { Key: 'docs/other.txt', VersionId: 'old' },
+  ];
+  async function openPanel(client) {
+    const view = mount(h(HiddenVersions, { ...BASE_PROPS, prefix: 'docs/', provider: 'b2', client, requestKey: 1 }));
+    await tick();
+    await click('.hidden-versions-header button', 'Purge all');
+    return view;
+  }
+
+  test('a file brought back elsewhere after the list loaded is left alone and named', async () => {
+    const client = bucketClient(OLD_AND_DELETED);
+    const { cleanup, query } = await openPanel(client);
+    client.set(OLD_AND_DELETED.slice(1));
+    await click('.modal-actions button', 'Purge all');
+    assert.deepEqual(client.left(), ['docs/back.txt content', 'docs/other.txt new']);
+    assert.match(query('.banner').textContent, /^1 file changed .* left it alone: back\.txt\.$/);
+    cleanup();
+  });
+
+  test('a failed delete says how many of how many are still there, and keeps listing them', async () => {
+    const client = bucketClient(OLD_AND_DELETED, { failDeletes: true });
+    const { cleanup, query, queryAll } = await openPanel(client);
+    await click('.modal-actions button', 'Purge all');
+    assert.match(query('.modal-error').textContent, /^3 of 3 versions could not be deleted.*connection lost/);
+    assert.equal(queryAll('tbody .file-row').length, 3);
+    cleanup();
+  });
+
+  test('Escape does not hide a purge that is still running', async () => {
+    const client = bucketClient(OLD_AND_DELETED);
+    let finish;
+    const send = client.send;
+    const { cleanup, query } = await openPanel(client);
+    client.send = (cmd) => new Promise((resolve) => (finish = resolve)).then(() => send(cmd));
+    [...document.querySelectorAll('.modal-actions button')].at(-1).click();
+    await tick();
+    query('.modal-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    assert.ok(query('.modal-dialog'), 'the dialog stays until the purge ends');
+    client.send = send;
+    finish();
+    await tick();
+    cleanup();
+  });
+});
