@@ -7,7 +7,7 @@ import { copyObjectMultipart } from '../src/lib/move-multipart.js';
 // metadata carried forward via HeadObject (UploadPartCopy copies bytes only), ETag read
 // from CopyPartResult, and best-effort abort on any failure (source never deleted).
 
-function mockClient({ partCopyRejectOn, networkFailOncePart, existingParts = [] } = {}) {
+function mockClient({ partCopyRejectOn, networkFailOncePart, existingParts = [], headLength } = {}) {
   const calls = [];
   const partAttempts = new Map(); // PartNumber → attempt count, for retry simulation
   return {
@@ -27,6 +27,7 @@ function mockClient({ partCopyRejectOn, networkFailOncePart, existingParts = [] 
             Metadata: { 'file-mtime': '123' },
             CacheControl: 'max-age=1',
             ContentEncoding: 'identity',
+            ...(headLength === undefined ? {} : { ContentLength: headLength }),
           });
         case 'CreateMultipartUploadCommand':
           return Promise.resolve({ UploadId: 'up-1' });
@@ -165,6 +166,32 @@ describe('copyObjectMultipart — failure', () => {
 });
 
 const GiB = 1024 * 1024 * 1024;
+
+// BUCK-04 (code exam 2026-12-25): the size the caller passes comes from a listing that can be
+// older than the object. A source replaced by a larger one since was copied only up to the
+// listed size, and the move then deleted the whole source. The copy must cover the object as
+// HeadObject finds it now.
+describe('copyObjectMultipart — size from HeadObject, not the listing (BUCK-04)', () => {
+  function lastCopiedByte(client) {
+    return Math.max(
+      ...client.calls
+        .filter((c) => c.name === 'UploadPartCopyCommand')
+        .map((c) => Number(c.input.CopySourceRange.split('-')[1])),
+    );
+  }
+
+  test('a source that grew since the listing is copied to its last byte', async () => {
+    const client = mockClient({ headLength: 8 * GiB });
+    await copyObjectMultipart(client, { bucket: 'bk', sourceKey: 'big.bin', destKey: 'arch/big.bin', size: 6 * GiB });
+    assert.equal(lastCopiedByte(client), 8 * GiB - 1);
+  });
+
+  test('a source that shrank since the listing is not copied past its end', async () => {
+    const client = mockClient({ headLength: 6 * GiB });
+    await copyObjectMultipart(client, { bucket: 'bk', sourceKey: 'big.bin', destKey: 'arch/big.bin', size: 8 * GiB });
+    assert.equal(lastCopiedByte(client), 6 * GiB - 1);
+  });
+});
 
 // A server-side copy part never enters the browser (UploadPartCopy is a byte-range copy),
 // so — unlike an upload part, which is a live ArrayBuffer — there is no client-memory cost

@@ -1,6 +1,6 @@
 {
   "type": "module",
-  "version": "1.70.5",
+  "version": "1.70.6",
   "scripts": {
     "build": "node build.mjs",
     "dev": "node build.mjs --mode=dev",

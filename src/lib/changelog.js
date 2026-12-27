@@ -1,9 +1,25 @@
 // Copyright (C) 2026 HidayahTech, LLC
 // @generated — do not edit directly. Source of truth: CHANGELOG.md (parsed by build.mjs).
 
-export const CURRENT_VERSION = '1.70.5';
+export const CURRENT_VERSION = '1.70.6';
 
 export const CHANGELOG = [
+  {
+    "version": "1.70.6",
+    "date": "2026-12-27",
+    "title": "Saving a bucket after switching, moving a very large file, and the setup guide's commands",
+    "changes": [
+      {
+        "para": "Saving a bucket after switching to it from the menu. If you connected to one bucket, switched to another with the form in the menu, and then saved it under a name (\"Update this bucket…\"), the second bucket's saved entry was changed to point at the first bucket. If you had opened a folder of the second bucket shortly before, the page kept showing its files while Bucketer was connected to the first one again, so deleting a file deleted the first bucket's file of that name. The save now uses the bucket you are connected to, and stays on it (BUG-093)."
+      },
+      {
+        "para": "Moving a file larger than 5 GiB that was replaced in the meantime. If such a file was replaced by a larger one between when the list showed it and when the move ran, Bucketer copied only as much as the list said and then deleted the whole original. It now copies the file at the size it has when the move starts (BUG-094). A move that was interrupted and resumed after the file was replaced is still affected, and is tracked on its own."
+      },
+      {
+        "para": "The setup guide's commands. A bucket name or storage address taken from a link was put into the guide's commands without quotes, so a crafted link could add a command of its own to what you copy into a terminal. Every such value is now quoted (BUG-095)."
+      }
+    ]
+  },
   {
     "version": "1.70.5",
     "date": "2026-12-25",
@@ -109,16 +125,6 @@ export const CHANGELOG = [
     "changes": [
       {
         "para": "The connect screen lost its \"Save current as a bucket…\" button, which read \"Update this bucket…\" once you picked a bucket. Since v1.66.0 every bucket you connect to is remembered on this device without asking, so the button looked like a step you had to take before connecting, and \"Update this bucket…\" did not say what it would update. To give a bucket your own name, open the menu while connected and use the button under \"Accounts & buckets\", as before. Nothing about what is remembered has changed: storage address, bucket, key ID and folder, never the secret. This finishes the layout regroup picked in the 2026-10-16 design review."
-      }
-    ]
-  },
-  {
-    "version": "1.68.0",
-    "date": "2026-10-17",
-    "title": "One menu per row, a selection bar that stays, downloads in one click",
-    "changes": [
-      {
-        "para": "The second half of the layout regroup picked in the 2026-10-16 design review (\"layout A\"). One menu per row: each file and folder row carried four to six unlabelled icon buttons, which wrapped onto two or three lines on tablets and phones. A row now has one Download button and a \"⋯\" menu that names every other action in words: Copy share link, Properties, Rename, Move to… and Delete… for a file; Download as ZIP, Rename, Move to… and Delete folder… for a folder. Near the bottom of the screen the menu opens upward, so Delete is never below the fold; on phones it opens as a sheet at the bottom of the screen, with a Cancel button. The selection bar stays in view: on wider screens, after you tick files and scroll down a long folder, Copy, Move and Delete for the selection stay at the top of the screen instead of scrolling away. When a filter hides some of what you ticked, the bar says how many (\"· 2 not shown by the filter\"). Downloads in one click: downloading one ticked file now just downloads it, and two or more ticked files totalling 64 MiB or less download at once as a single ZIP, with progress under Activity. Folders and bigger selections still open the download panel, which counts them first; so does any browser that cannot build a ZIP (Safari). Delete says what it reaches: the confirmation names the bucket, its storage address and the folder it is in, and its button says how many files (\"Delete 3 files\"). The filter says what it searched: it is labelled \"Filter loaded items\", its count reads, say, \"12 of 1000 loaded · more available\" when the folder has more than was loaded, and a filter with no match says it only looked at the loaded items. Your buckets: the sidebar now opens every account when you have eight buckets or fewer (it showed only the active one); a collapsed account says how many buckets it holds; \"+ bucket\" is now \"Add bucket for this key\", with a larger button; account names wrap instead of cutting off the end of the key; and the secret's note reads \"Your secret is kept only until you close this tab. It is never saved.\" Next: the connect screen loses its \"Save current as a bucket…\" button, since every bucket you connect to is remembered (v1.68.1)."
       }
     ]
   }

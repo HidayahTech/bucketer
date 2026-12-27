@@ -40,7 +40,7 @@ export async function copyObjectMultipart(
   // enforces the ≥5 MB floor and the ≤10,000-part limit. All non-final parts are the same
   // size (partSize), which Cloudflare R2 requires. A resume passes the original part size as
   // preferredPartBytes, so the byte ranges line up with the parts already uploaded.
-  const partSize = calcPartSize(size, Math.min(preferredPartBytes, COPY_PART_SIZE_MAX));
+  let partSize = calcPartSize(size, Math.min(preferredPartBytes, COPY_PART_SIZE_MAX));
 
   let uploadId;
   const doneEtags = new Map(); // PartNumber → ETag, for parts already copied (resume)
@@ -52,6 +52,13 @@ export async function copyObjectMultipart(
   } else {
     // UploadPartCopy copies bytes only, so carry the source's metadata forward here.
     const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: sourceKey }));
+    // The caller's size comes from a listing that can be older than the object. Copy the
+    // object as it is now: a source replaced by a larger one was otherwise copied only up to
+    // the listed size, and the move then deleted the whole source (BUCK-04).
+    if (typeof head.ContentLength === 'number') {
+      size = head.ContentLength;
+      partSize = calcPartSize(size, Math.min(preferredPartBytes, COPY_PART_SIZE_MAX));
+    }
     const create = await client.send(
       new CreateMultipartUploadCommand({
         Bucket: bucket,

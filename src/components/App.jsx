@@ -423,6 +423,11 @@ export function App() {
     // loadConnectionCapabilities — only an actual connect resets it.
     if (selectedConnectionId) saveConnectionCapabilities(selectedConnectionId, resetCaps);
     setCredentials(fullCreds);
+    // The form values "Save"/"Update this bucket…" reads must be the ones just connected with.
+    // The sidebar's reconnect form is not wired to onFormChange, so without this a bucket
+    // switched there was saved with the previous bucket's values, over the new bucket's entry,
+    // and the live connection moved back to the old bucket under the new one's listing (BUCK-02).
+    setLiveFormData(fullCreds);
 
     try {
       const c = createS3Client(fullCreds);
