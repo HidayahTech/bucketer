@@ -13,7 +13,7 @@ Heading format: `## [version] — date — Title`
 
 **Moving a file larger than 5 GiB that was replaced in the meantime.** If such a file was replaced by a larger one between when the list showed it and when the move ran, Bucketer copied only as much as the list said and then deleted the whole original. It now copies the file at the size it has when the move starts (BUG-094). A move that was interrupted and resumed after the file was replaced is still affected, and is tracked on its own.
 
-**The setup guide's commands.** A bucket name or storage address taken from a link was put into the guide's commands without quotes, so a crafted link could add a command of its own to what you copy into a terminal. Every such value is now quoted (BUG-095).
+**The setup guide's commands.** A bucket name or storage address taken from a link was put into the guide's commands without quotes, so a crafted link could add a command of its own to what you copy into a terminal. Every such value is now quoted, and one with characters no bucket name or storage address uses is not shown at all: the guide shows its placeholder instead, so the commands are safe to paste into PowerShell too (BUG-095).
 
 ## [1.70.5] — 2026-12-25 — A file brought back while "Purge all" is running is no longer deleted with the rest
 

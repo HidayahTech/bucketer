@@ -418,8 +418,19 @@ const GUIDE_TITLES = {
   [PROVIDERS.GENERIC]: 'S3-compatible setup guide',
 };
 
-export function SetupGuide({ provider, endpoint, bucket, keyId }) {
+// The guide's commands are pasted into POSIX shells and, given its Windows step, PowerShell,
+// whose quoting differs (QA f2 on !33). shellQuote alone holds only for POSIX. So a value is
+// printed only when it uses the characters providers allow in bucket names and addresses;
+// otherwise the guide shows its placeholder, whatever the value's source (a link, the form,
+// a saved entry).
+const PRINTABLE_BUCKET = /^[A-Za-z0-9._-]+$/;
+const PRINTABLE_ENDPOINT = /^[A-Za-z0-9:/._~%-]+$/;
+const printable = (value, pattern) => (value && pattern.test(value) ? value : '');
+
+export function SetupGuide({ provider, endpoint: rawEndpoint, bucket: rawBucket, keyId }) {
   if (!provider) return null;
+  const endpoint = printable(rawEndpoint, PRINTABLE_ENDPOINT);
+  const bucket = printable(rawBucket, PRINTABLE_BUCKET);
 
   const title = GUIDE_TITLES[provider] || 'Setup guide';
   const isWasabi = provider === PROVIDERS.WASABI;
